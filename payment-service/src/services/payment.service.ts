@@ -46,6 +46,14 @@ const host = 'https://sniperbuisnesscenter.com';
 
 const log = logger.getLogger('PaymentService');
 
+/** MONEYFUSION_PAYIN_TRUST_WEBHOOK_SINCE as a date, or null when unset or not a date. */
+export function moneyFusionTrustWebhookSince(): Date | null {
+    const raw = (process.env.MONEYFUSION_PAYIN_TRUST_WEBHOOK_SINCE || '').trim();
+    if (!raw) return null;
+    const d = new Date(raw);
+    return Number.isNaN(d.getTime()) ? null : d;
+}
+
 /** What a withdrawal attempt is about, for the no-referral rule's case (optional). */
 export interface WithdrawalAttempt { amount?: number; currency?: string; amountXaf?: number; transactionId?: string; dryRun?: boolean }
 
@@ -4342,6 +4350,22 @@ class PaymentService {
 
         // Ask MoneyFusion what really happened (sandbox references are their own answer).
         let data = verified;
+        // MONEYFUSION_PAYIN_TRUST_WEBHOOK_SINCE (ISO date, 2026-11-30): MoneyFusion blocked the
+        // prod server's IP, so its status endpoint cannot answer. For payments created at or after
+        // that date the webhook itself is the answer (as before the release): its amount still has
+        // to match, and the payment is marked `metadata.mfTrustedWebhook` so finance can re-check it
+        // with MoneyFusion later. MF signs nothing: keep this window short. Unset = off.
+        const trustSince = moneyFusionTrustWebhookSince();
+        const trusted = !data && trustSince !== null && !(sandbox.isSandboxActive() && sandbox.isSandboxRef(tokenPay))
+            && paymentIntent.createdAt != null && new Date(paymentIntent.createdAt as any).getTime() >= trustSince.getTime();
+        if (trusted) {
+            data = {
+                statut: hinted === 'completed' ? 'paid' : 'failure',
+                Montant: payload.Montant ?? payload.montant, frais: payload.frais, personal_Info: payload.personal_Info,
+                trustedWebhook: true,
+            };
+            log.warn(`MoneyFusion payin ${paymentIntent.sessionId}: webhook "${event}" trusted without the status check (MONEYFUSION_PAYIN_TRUST_WEBHOOK_SINCE).`);
+        }
         if (!data) {
             if (sandbox.isSandboxActive() && sandbox.isSandboxRef(tokenPay)) {
                 data = { statut: sandbox.refStatusNow(tokenPay) === 'completed' ? 'paid' : 'failure', sandbox: true };
@@ -4394,7 +4418,9 @@ class PaymentService {
             log.info(`MoneyFusion payin ${paymentIntent.sessionId}: already moved by another delivery`);
             return;
         }
-        await PaymentIntentModel.updateOne({ sessionId: paymentIntent.sessionId }, { $set: { paidAmount, paidCurrency } });
+        await PaymentIntentModel.updateOne({ sessionId: paymentIntent.sessionId }, {
+            $set: { paidAmount, paidCurrency, ...(data.trustedWebhook ? { 'metadata.mfTrustedWebhook': { at: new Date(), event } } : {}) },
+        });
         await this.handlePaymentCompletion({ ...(updated as any).toObject?.() ?? updated, paidAmount, paidCurrency } as IPaymentIntent);
     }
 
