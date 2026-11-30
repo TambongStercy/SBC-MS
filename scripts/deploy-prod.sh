@@ -87,6 +87,19 @@ else
   fi
 fi
 
+# user-service and payment-service must restart back to back, user-service first: a new
+# user-service with an old payment-service can record a paid FeexPay payout as FAILED
+# (CLAUDE.md "Withdrawal reservations"). Bash associative arrays have no order, so put
+# them first, in that order, and the rest after.
+ORDERED=()
+for S in user-service payment-service; do
+  for C in "${CHANGED_SERVICES[@]}"; do [ "$C" = "$S" ] && ORDERED+=("$S"); done
+done
+for C in "${CHANGED_SERVICES[@]}"; do
+  [ "$C" = "user-service" ] || [ "$C" = "payment-service" ] || ORDERED+=("$C")
+done
+CHANGED_SERVICES=("${ORDERED[@]}")
+
 if [ ${#CHANGED_SERVICES[@]} -eq 0 ] && [ "$REBUILD_ADMIN" = false ] && [ "$REBUILD_SUPPORT" = false ]; then
   echo "$LOG_PREFIX Nothing to deploy."
   exit 0
@@ -117,6 +130,12 @@ if [ ${#CHANGED_SERVICES[@]} -gt 0 ]; then
       pm2 start ecosystem.config.js --only "${PM2_NAME[$SERVICE]}"
     fi
     echo "$LOG_PREFIX  ${PM2_NAME[$SERVICE]} restarted"
+    # Security plan Phase 2: the Blnk sync worker runs user-service's build; restart it
+    # with it (it is started by hand the first time, once BLNK_URL is set).
+    if [ "$SERVICE" = "user-service" ] && pm2 describe blnk-sync > /dev/null 2>&1; then
+      pm2 restart blnk-sync --update-env
+      echo "$LOG_PREFIX  blnk-sync restarted"
+    fi
   done
 fi
 
