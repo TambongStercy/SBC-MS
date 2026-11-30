@@ -408,6 +408,43 @@ const main = async () => {
     assert.strictEqual(callbacks - before15, 1);
     ok('(15) MoneyFusion payin: webhook is a hint; MF status + amount decide; 3 concurrent deliveries → one completion');
 
+    // (15b) MONEYFUSION_PAYIN_TRUST_WEBHOOK_SINCE: MF's status endpoint unreachable (prod IP blocked,
+    // 2026-11-30); payments created from that date take the webhook as the answer, amount still checked.
+    moneyFusionService.checkPaymentStatus = async () => null;
+    const since = new Date(Date.now() - 60_000);
+    const mk15b = async (token: string, createdAt: Date) => {
+        const u = await member({});
+        const pi = await PaymentIntentModel.create({ userId: u, paymentType: 'SUBSCRIPTION', amount: 2070, currency: 'XAF', gateway: 'moneyfusion', gatewayPaymentId: token, status: PaymentStatus.PENDING_PROVIDER, metadata: { mfPayinAmount: 2070 } });
+        await PaymentIntentModel.collection.updateOne({ _id: pi._id }, { $set: { createdAt } });
+        return pi;
+    };
+    const paidHook = (token: string, extra: any = {}) => paymentService.handleMoneyFusionPayinWebhook({ event: 'payin.session.completed', tokenPay: token, Montant: 2007.9, frais: 62.1, ...extra });
+    const statusOf = async (pi: any) => (await PaymentIntentModel.findById(pi._id).lean()).status;
+    delete process.env.MONEYFUSION_PAYIN_TRUST_WEBHOOK_SINCE;
+    const off = await mk15b('MF-TRUST-OFF', new Date());
+    await paidHook('MF-TRUST-OFF');
+    assert.strictEqual(await statusOf(off), PaymentStatus.PENDING_PROVIDER, 'switch unset: no status answer → not applied');
+    process.env.MONEYFUSION_PAYIN_TRUST_WEBHOOK_SINCE = since.toISOString();
+    const old = await mk15b('MF-TRUST-OLD', new Date(since.getTime() - 3_600_000));
+    await paidHook('MF-TRUST-OLD');
+    assert.strictEqual(await statusOf(old), PaymentStatus.PENDING_PROVIDER, 'a payment created before the date is not trusted');
+    const fresh = await mk15b('MF-TRUST-NEW', new Date());
+    const before15b = callbacks;
+    await Promise.all([1, 2, 3].map(() => paidHook('MF-TRUST-NEW')));
+    const fresh15b: any = await PaymentIntentModel.findById(fresh._id).lean();
+    assert.strictEqual(fresh15b.status, PaymentStatus.SUCCEEDED, 'a new payment is completed from the webhook');
+    assert.ok(fresh15b.metadata?.mfTrustedWebhook?.at, 'marked for finance to re-check');
+    assert.strictEqual(callbacks - before15b, 1, 'three deliveries → one completion');
+    const low15b = await mk15b('MF-TRUST-LOW', new Date());
+    await paidHook('MF-TRUST-LOW', { Montant: 970, frais: 30 });
+    assert.strictEqual(await statusOf(low15b), PaymentStatus.PENDING_PROVIDER, 'the webhook amount still has to match');
+    assert.ok(cases.some((c) => c.type === 'amount_mismatch' && c.subject.sessionId === low15b.sessionId));
+    const cancelled15b = await mk15b('MF-TRUST-CANCEL', new Date());
+    await paymentService.handleMoneyFusionPayinWebhook({ event: 'payin.session.cancelled', tokenPay: 'MF-TRUST-CANCEL' });
+    assert.strictEqual(await statusOf(cancelled15b), PaymentStatus.FAILED, 'a cancelled webhook fails a trusted payment');
+    delete process.env.MONEYFUSION_PAYIN_TRUST_WEBHOOK_SINCE;
+    ok('(15b) MONEYFUSION_PAYIN_TRUST_WEBHOOK_SINCE: new payments take the webhook as the answer, amount checked, marked; older ones and the switch off are untouched');
+
     // (16) admin create-manual-intent / recover-payment-intent: verified, single-use reference, callback fixed
     payApp.post('/admin/create-manual-intent', paymentController.createManualPaymentIntent);
     payApp.post('/admin/recover-payment-intent', paymentController.recoverExistingPaymentIntent);
