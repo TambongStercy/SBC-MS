@@ -29,6 +29,16 @@ module.exports = {
       }
     },
     {
+      // Security plan Phase 2: posts wallet movements to Blnk (secondary server). Idles
+      // without BLNK_URL / BLNK_API_KEY in user-service/.env. Started by hand the first time.
+      name: 'blnk-sync-preprod',
+      cwd: './user-service',
+      script: 'dist/workers/blnk-sync.worker.js',
+      env: {
+        NODE_ENV: 'preprod'
+      }
+    },
+    {
       name: 'notification-preprod',
       cwd: './notification-service',
       script: 'dist/server.js',
@@ -107,6 +117,25 @@ module.exports = {
       env: {
         NODE_ENV: 'preprod',
         PORT: 6011
+      }
+    },
+    {
+      name: 'support-preprod',
+      cwd: './support-service',
+      script: 'dist/server.js',
+      env: {
+        NODE_ENV: 'preprod',
+        PORT: 6012
+      }
+    },
+    {
+      // Security plan Phase 4: fraud engine (DB sbc_risk_preprod), internal only.
+      name: 'risk-preprod',
+      cwd: './risk-service',
+      script: 'dist/server.js',
+      env: {
+        NODE_ENV: 'preprod',
+        PORT: 6013
       }
     }
   ]

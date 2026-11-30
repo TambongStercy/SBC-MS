@@ -18,7 +18,8 @@ interface IConfig {
     host: string;
     logLevel: string;
     cors: {
-        origin: string;
+        /** '*' or an explicit list of allowed origins. */
+        origin: string | string[];
         methods: string[];
         allowedHeaders: string[];
     };
@@ -37,6 +38,9 @@ interface IConfig {
         chatServiceUrl: string;
         sbcloveServiceUrl: string;
         eventServiceUrl: string;
+        supportServiceUrl: string;
+        /** Security plan Phase 9 → 4: automation signals per member go to the fraud engine. Empty = off. */
+        riskServiceUrl: string;
     };
 }
 
@@ -48,9 +52,16 @@ const config: IConfig = {
     logLevel: process.env.LOG_LEVEL || 'info',
 
     cors: {
-        origin: process.env.CORS_ORIGIN || '*',
+        // "https://a.com,https://b.com" becomes a list: the cors package compares a
+        // plain string to the Origin header as a whole, so a comma list would match nobody.
+        origin: (() => {
+            const raw = (process.env.CORS_ORIGIN || '*').trim();
+            if (raw === '*') return '*';
+            const list = raw.split(',').map(o => o.trim().replace(/\/+$/, '')).filter(Boolean);
+            return list.length === 1 ? list[0] : list;
+        })(),
         methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-        allowedHeaders: ['Content-Type', 'Authorization', 'X-Service-Name']
+        allowedHeaders: ['Content-Type', 'Authorization', 'X-Service-Name', 'X-CSRF-Token', 'X-Reauth-Token', 'X-Request-Id', 'X-SBC-Device', 'X-SBC-Client', 'X-SBC-Signature', 'X-SBC-Altcha', 'X-SBC-Session']
     },
 
     jwt: {
@@ -69,7 +80,10 @@ const config: IConfig = {
         chatServiceUrl: process.env.CHAT_SERVICE_URL || 'http://localhost:3008',
         sbcloveServiceUrl: process.env.SBCLOVE_SERVICE_URL || 'http://localhost:3009',
         // SBC Event / ticketing marketplace. Prod 3011, preprod 6011.
-        eventServiceUrl: process.env.EVENT_SERVICE_URL || 'http://localhost:3011'
+        eventServiceUrl: process.env.EVENT_SERVICE_URL || 'http://localhost:3011',
+        // SBC Support (agent desk + member help). Prod 3012, preprod 6012.
+        supportServiceUrl: process.env.SUPPORT_SERVICE_URL || 'http://localhost:3012',
+        riskServiceUrl: (process.env.RISK_SERVICE_URL || '').replace(/\/+$/, '')
     }
 };
 

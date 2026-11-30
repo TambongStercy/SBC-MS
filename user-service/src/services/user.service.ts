@@ -1,4 +1,8 @@
 import { pushNewFilleul } from './push-notify';
+import { convertBalance } from './wallet-conversion.service';
+import { InsufficientAvailableBalanceError } from '../database/repositories/user.repository';
+import { openSupportCase } from './clients/support.service.client';
+import { walletLedger } from './wallet-ledger.service';
 import { PRIVACY_POLICY_VERSION } from '../config/privacy';
 import bcrypt from 'bcrypt';
 import { IUser, UserRole, OtpPurpose, ADMIN_CAPABLE_ROLES } from '../database/models/user.model';
@@ -6,10 +10,11 @@ import { effectivePermissions } from '../config/admin-modules';
 import { userRepository } from '../database/repositories/user.repository';
 import { PopulatedReferredUserInfo, referralRepository, ReferralStatsResponse } from '../database/repositories/referral.repository';
 import { signToken } from '../utils/jwt';
+import { codeFreeAccess, needsEmailVerification } from './email-verification.service';
 import { generateReferralCode } from '../utils/referral.utils';
-import { maskEmail } from '../utils/mask-email';
+import { maskEmail, maskPhone } from '../utils/mask-email';
 import { Types, FilterQuery, FlattenMaps } from 'mongoose';
-import { generateSecureOTP, getOtpExpiration, otpMatches, otpSendDecision, OTP_REUSE_MIN_REMAINING_MS, OTP_SEND_COOLDOWN_MS, whatsappOtpEnabled } from '../utils/otp.utils';
+import { generateSecureOTP, getOtpExpiration, otpMatches, otpSendDecision, OTP_REUSE_MIN_REMAINING_MS, OTP_SEND_COOLDOWN_MS, whatsappOtpEnabled, otpFingerprint } from '../utils/otp.utils';
 import { notificationService, DeliveryChannel } from './clients/notification.service.client';
 import logger from '../utils/logger';
 import config from '../config';
@@ -38,13 +43,20 @@ import { UserDetails } from '../database/repositories/user.repository';
 // Import service clients
 import { paymentService } from './clients/payment.service.client';
 import { settingsService } from './clients/settings.service.client';
-import { AppError, OtpThrottledError } from '../utils/errors';
+import { AppError, AuthenticatorRequiredError, CryptoWalletChangeNeedsCodeError, MomoChangeNeedsCodeError, OtpThrottledError, PhoneChangeNeedsCodeError } from '../utils/errors';
+import { memberAuthService } from './member-auth.service';
+import { addressTail, isSameCryptoWallet, normalizeCryptoAddress, normalizeCryptoCurrency } from '../utils/crypto-wallet';
+import { isSameMomo, momoChangeLocks, MOMO_OPERATOR_PATTERN, normalizeMomoNumber, normalizeMomoOperator } from '../utils/momo';
 import { normalizePhoneNumber, determineUserCountryCode, normalizeCountryName, countryDialingCodes, isSamePhoneNumber } from '../utils/phone.utils';
+import { AccountBannedError } from './account-ban.service';
 import { withdrawalLockFields, withdrawalLockStatus, WithdrawalLockReason, WithdrawalLockStatus } from '../utils/withdrawal-lock';
 import { countryCondition, countryMemberIn, isoOfCountryValue, memberObjectIdsForCountry } from '../utils/country-filter';
 import { AdminFilters, dateMatch } from '../utils/admin-filters';
 import { alertContactChange } from './contact-change-alert';
 import { CURRENCY_CONVERSION_RATES, CurrencyConverter } from '../config/crypto-pricing';
+import { ADMIN_MONEY_REASON_MIN } from '../utils/admin-money';
+import { checkPayoutSeal } from './payout-seal.service';
+
 
 // Country Code to Prefix Mapping (for dashboard calculation)
 const countryCodePrefixes: { [key: string]: string } = {
@@ -166,6 +178,7 @@ interface AdminDashboardData {
 // Inherit from the OMITTED type to match mapUserToResponse
 interface IUserProfileResponse extends Omit<IUser, 'password' | 'otps' | 'contactsOtps' | 'token'> {
     activeSubscriptions?: string[];
+    emailVerificationRequired?: boolean;
     totalBenefits?: number;
 }
 
@@ -215,10 +228,11 @@ const PARTNER_RATES = { silver: 0.10, gold: 0.18 }; // Partner commission rates
 export const toPlainPermissions = (p: unknown): Record<string, unknown> =>
     p instanceof Map ? Object.fromEntries(p) : ((p as Record<string, unknown>) || {});
 
+
 export class UserService {
     private subscriptionRepository = subscriptionRepository; // Inject repository
 
-    private isValidEmailDomain(email: string) {
+    isValidEmailDomain(email: string) {
         const emailRegex = /@(gmail|outlook|hotmail|yahoo|icloud|aol|protonmail|zoho|mail|gmx|yandex|fastmail|tutanota|me|mac|live|msn)\.(com|net|org|ru|de|uk|fr|ca|au|in|it|es|br)$/i;
         return config.nodeEnv === 'development' ? true : emailRegex.test(email);
     }
@@ -228,7 +242,7 @@ export class UserService {
         registrationData: IRegistrationData,
         ipAddress?: string
         // No longer returns token directly
-    ): Promise<{ message: string; userId: string }> {
+    ): Promise<{ message: string; userId: string; token?: string }> {
         // Extract both possible referrer fields and the rest of the user data
         const { referrerCode, referralCode: frontendBugReferralCode, ...userDataWithoutReferrerInfo } = registrationData;
 
@@ -362,6 +376,14 @@ export class UserService {
         }
         // --- End Transaction Recovery ---
 
+        // Email verified after payment (services/email-verification.service.ts): a member sign-up
+        // opens the session at once, no code. Annonceurs and SIGNUP_EMAIL_CODE=at_signup keep the code.
+        if (await codeFreeAccess(newUser as any)) {
+            const token = await this.issueSessionToken(newUser);
+            this.sendWelcome(newUser, referrer);
+            return { message: 'Registration successful.', userId: newUser._id.toString(), token };
+        }
+
         // --- Trigger OTP Generation --- 
         try {
             await this.issueAccountAccessOtp(newUser, { isRegistration: true });
@@ -373,7 +395,18 @@ export class UserService {
         }
         // --- End OTP Generation ---
 
-        // --- Send Welcome Email (non-blocking) ---
+        this.sendWelcome(newUser, referrer);
+
+        // Don't generate JWT here anymore.
+        // Return success message and userId to indicate OTP step is next.
+        return {
+            message: 'Registration successful. Please verify your account with the OTP sent.',
+            userId: newUser._id.toString()
+        };
+    }
+
+    /** Welcome e-mail after sign-up (non-blocking). */
+    private sendWelcome(newUser: IUser, referrer: IUser | null | undefined): void {
         try {
             notificationService.sendWelcomeEmail({
                 email: newUser.email,
@@ -386,14 +419,13 @@ export class UserService {
             log.error(`Failed to send welcome email to ${newUser.email}:`, welcomeError);
             // Non-critical, continue
         }
-        // --- End Welcome Email ---
+    }
 
-        // Don't generate JWT here anymore.
-        // Return success message and userId to indicate OTP step is next.
-        return {
-            message: 'Registration successful. Please verify your account with the OTP sent.',
-            userId: newUser._id.toString()
-        };
+    /** A session token, stored on the account as the code step does (without marking the email verified). */
+    async issueSessionToken(user: Pick<IUser, '_id' | 'email' | 'role'>): Promise<string> {
+        const token = signToken({ userId: user._id, id: user._id, email: user.email, role: user.role });
+        await userRepository.updateById(user._id, { token });
+        return token;
     }
 
     /**
@@ -471,7 +503,7 @@ export class UserService {
         passwordAttempt?: string,
         ipAddress?: string
         // No longer returns token directly
-    ): Promise<{ message: string; userId: string; otpSent: boolean; otpRetryAfterSeconds: number }> {
+    ): Promise<{ message: string; userId: string; otpSent: boolean; otpRetryAfterSeconds: number; token?: string }> {
         // Validate input parameters
         if ((!email && !phoneNumber) || !passwordAttempt) { 
             throw new Error('Email or phone number and password are required'); 
@@ -524,10 +556,18 @@ export class UserService {
         const isMatch = await bcrypt.compare(passwordAttempt, user.password);
         if (!isMatch) { throw new Error('WRONG_PASSWORD: Invalid email or password'); }
 
+        // Suspended (services/account-ban.service.ts): said only now that the password matched (no enumeration).
+        if ((user as any).ban?.at) { throw new AccountBannedError(); }
         if (user.blocked) { throw new Error('User account is blocked'); }
 
         // Update IP Address (async)
         if (ipAddress && ipAddress !== user.ipAddress) { /* ... IP update logic ... */ }
+
+        // Unpaid and unverified (services/email-verification.service.ts): the password is enough.
+        if (await codeFreeAccess(user)) {
+            const token = await this.issueSessionToken(user);
+            return { message: 'Signed in.', userId: user._id.toString(), otpSent: false, otpRetryAfterSeconds: 0, token };
+        }
 
         // --- Trigger OTP Generation ---
         // A throttled login is NOT refused: the password was right and the user was
@@ -589,7 +629,9 @@ export class UserService {
                 ...userResponse,
                 activeSubscriptions: activeSubscriptions.length > 0 ? activeSubscriptions as string[] : undefined,
                 totalBenefits: totalBenefits,
-                partnerPack: activePartner ? activePartner.pack : undefined // Add partnerPack
+                partnerPack: activePartner ? activePartner.pack : undefined, // Add partnerPack
+                // Paid but email never verified (sign-ups from 2026-11-23): the app blocks on « Vérifiez votre e-mail ».
+                emailVerificationRequired: needsEmailVerification(user as any, activeSubscriptions.length),
             };
 
             return extendedResponse;
@@ -647,12 +689,14 @@ export class UserService {
 
         await userRepository.addOtp(userId, otpType, { code: otpCode, expiration, ...(tag ?? {}) });
 
-        // For debugging only - remove in production
-        log.info(`Generated OTP ${otpCode} for user ${user.email}, type: ${otpType}`);
+        // Never the code itself: a log reader could use it while it is valid. The fingerprint lets an investigator match it.
+        log.info(`Generated OTP fp=${otpFingerprint(otpCode)} for user ${user.email}, type: ${otpType}`);
 
         // Local/dev convenience: print the OTP prominently so it can be copied from
-        // the server console when no email/SMS provider is configured.
-        if (process.env.NODE_ENV !== 'production') {
+        // the server console when no email/SMS provider is configured. Only on a
+        // developer's machine: preprod runs with NODE_ENV=preprod, and its logs must
+        // not hold members' sign-in codes either.
+        if (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') {
             console.log(`\n========================= OTP =========================\n  ${user.email}  ->  ${otpCode}\n=======================================================\n`);
         }
 
@@ -697,7 +741,7 @@ export class UserService {
 
         if (matchingOtp) {
             isValid = true;
-            log.info(`OTP ${providedCode} validated successfully for user ${user.email}, type: ${otpType}`);
+            log.info(`OTP fp=${otpFingerprint(providedCode)} validated successfully for user ${user.email}, type: ${otpType}`);
 
             // Clear OTPs first
             await userRepository.clearOtps(userId, otpType);
@@ -718,7 +762,7 @@ export class UserService {
             // --- End Token Generation --- 
 
         } else {
-            log.warn(`OTP validation failed for user ${user.email}, type: ${otpType}. Code: ${providedCode}`);
+            log.warn(`OTP validation failed for user ${user.email}, type: ${otpType}. Code fp=${otpFingerprint(providedCode)}`);
             // Optional: Implement attempt limiting logic here
         }
 
@@ -809,16 +853,21 @@ export class UserService {
 
         if (updateData.name !== undefined) allowedFields.name = updateData.name;
         if (updateData.region !== undefined) allowedFields.region = updateData.region;
-        if (updateData.country !== undefined) {
-            allowedFields.country = normalizeCountryName(updateData.country);
-            if (updateData.country !== allowedFields.country) {
-                log.info(`Country normalized during profile update: ${updateData.country} -> ${allowedFields.country}`);
-            }
-        }
+        // The country is not the member's to change (Security plan Phase 0):
+        // it decides payment routes, prices and later the country subdomain.
+        // Support changes it. The profile page still resends it on every save,
+        // so it is ignored here rather than refused.
         if (updateData.city !== undefined) allowedFields.city = updateData.city;
         if (updateData.phoneNumber !== undefined) allowedFields.phoneNumber = updateData.phoneNumber;
-        if (updateData.momoNumber !== undefined) allowedFields.momoNumber = updateData.momoNumber;
-        if (updateData.momoOperator !== undefined) allowedFields.momoOperator = updateData.momoOperator;
+        // The MoMo number receives withdrawals. Changing it needs the password and
+        // a code sent to the account email (requestMomoChange / confirmMomoChange).
+        // The page resends the current details on every save: those pass silently.
+        if (updateData.momoNumber !== undefined || updateData.momoOperator !== undefined) {
+            const current = await userRepository.findById(userId);
+            if (!current || !isSameMomo(current, updateData, normalizeCountryName(current.country))) {
+                throw new MomoChangeNeedsCodeError();
+            }
+        }
         if (updateData.whatsappGroupLink !== undefined) allowedFields.whatsappGroupLink = updateData.whatsappGroupLink;
         if (updateData.avatar !== undefined) allowedFields.avatar = updateData.avatar;
         if (updateData.avatarId !== undefined) allowedFields.avatarId = updateData.avatarId;
@@ -870,6 +919,9 @@ export class UserService {
             } else if (current && isSamePhoneNumber(current.phoneNumber, allowedFields.phoneNumber)) {
                 // Same line in another format (e.g. now with its dialling code): saved, not a change.
             } else {
+                // Phase 3 part 2: a member with an authenticator changes the phone through
+                // « Changer de numéro », which asks for its code; the plain save cannot.
+                if (current && await memberAuthService.isEnabled(current._id)) throw new PhoneChangeNeedsCodeError();
                 Object.assign(allowedFields, withdrawalLockFields('phone_change'));
                 phoneChangedFrom = current;
             }
@@ -966,38 +1018,66 @@ export class UserService {
 
     /**
      * Updates a user's balance with debt settlement (XAF).
+     *
+     * Same arithmetic as before, now applied by compare-and-set on
+     * balance+debt (no lost update between two concurrent credits) and
+     * recorded in the wallet ledger. `movement.reference` makes a replay a
+     * no-op (e.g. `deposit:<txId>`).
      */
-    async updateBalance(userId: string | Types.ObjectId, amount: number): Promise<number | null> {
+    async updateBalance(
+        userId: string | Types.ObjectId,
+        amount: number,
+        movement: { reference?: string; source?: string; description?: string } = {},
+    ): Promise<number | null> {
         try {
-            const user = await userRepository.findById(userId);
-            if (!user) return null;
+            const out = await walletLedger.applyComputed({
+                userId,
+                currency: 'XAF',
+                requestedAmount: amount,
+                reference: movement.reference,
+                source: movement.source || 'user-service.updateBalance',
+                description: movement.description,
+                compute: (user) => {
+                    // A debit only takes available money (balance - debt - reserved).
+                    if (amount < 0) {
+                        const available = (user.balance ?? 0) - Math.max(0, user.debt || 0) - (user.reservedBalance ?? 0);
+                        if (available < -amount) return null;
+                    }
+                    let remainingAmountXaf = amount;
+                    let currentDebt = Math.max(0, user.debt || 0);
+                    let currentXaf = user.balance ?? 0;
 
-            let remainingAmountXaf = amount;
-            let currentDebt = Math.max(0, user.debt || 0);
-            let currentXaf = user.balance;
+                    // Settle debt BEFORE applying credit
+                    if (remainingAmountXaf > 0 && currentDebt > 0) {
+                        const payXaf = Math.min(remainingAmountXaf, currentDebt);
+                        remainingAmountXaf -= payXaf;
+                        currentDebt -= payXaf;
+                    }
 
-            // Settle debt BEFORE applying credit
-            if (remainingAmountXaf > 0 && currentDebt > 0) {
-                const payXaf = Math.min(remainingAmountXaf, currentDebt);
-                remainingAmountXaf -= payXaf;
-                currentDebt -= payXaf;
+                    // Apply remaining XAF change to balance
+                    if (remainingAmountXaf !== 0) {
+                        currentXaf += remainingAmountXaf;
+                    }
+
+                    // Settle debt AFTER update if there is still positive XAF balance
+                    if (currentDebt > 0 && currentXaf > 0) {
+                        const settle = Math.min(currentDebt, currentXaf);
+                        currentDebt -= settle;
+                        currentXaf -= settle;
+                    }
+                    return {
+                        set: { balance: currentXaf, debt: currentDebt },
+                        balanceDelta: currentXaf - (user.balance ?? 0),
+                        debtDelta: currentDebt - (user.debt || 0),
+                    };
+                },
+            });
+            if (out.pendingConflict) {
+                throw new Error(`Balance movement ${out.reference} is pending review; refusing to apply it twice`);
             }
-
-            // Apply remaining XAF change to balance
-            if (remainingAmountXaf !== 0) {
-                currentXaf += remainingAmountXaf;
-            }
-
-            // Settle debt AFTER update if there is still positive XAF balance
-            if (currentDebt > 0 && currentXaf > 0) {
-                const settle = Math.min(currentDebt, currentXaf);
-                currentDebt -= settle;
-                currentXaf -= settle;
-            }
-
-            // Persist updates atomically as best-effort: set debt & balance
-            const updated = await userRepository.updateById(userId, { balance: currentXaf, debt: currentDebt });
-            return updated ? updated.balance : null;
+            if (out.guardFailed) throw new InsufficientAvailableBalanceError();
+            if (out.reversed) throw Object.assign(new Error(`Balance movement ${out.reference} was undone; use a new reference`), { statusCode: 409, code: 'MOVEMENT_UNDONE' });
+            return out.user ? out.user.balance : null;
         } catch (error) {
             log.error(`Error updating balance for user ${userId}`, error);
             throw error;
@@ -1008,40 +1088,59 @@ export class UserService {
      * Update user's USD balance with debt settlement. Debt is in XAF.
      * When adding USD, first convert to XAF at 500 XAF/USD to pay debt, then credit leftover USD.
      */
-    async updateUsdBalance(userId: string | Types.ObjectId, amount: number): Promise<number | null> {
+    async updateUsdBalance(
+        userId: string | Types.ObjectId,
+        amount: number,
+        movement: { reference?: string; source?: string; description?: string } = {},
+    ): Promise<number | null> {
         try {
-            const user = await userRepository.findById(userId);
-            if (!user) return null;
+            const out = await walletLedger.applyComputed({
+                userId,
+                currency: 'USD',
+                requestedAmount: amount,
+                reference: movement.reference,
+                source: movement.source || 'user-service.updateUsdBalance',
+                description: movement.description,
+                compute: (user) => {
+                    if (amount < 0 && (user.usdBalance ?? 0) - (user.reservedUsdBalance ?? 0) < -amount) return null;
+                    let remainingAmountUsd = amount;
+                    let currentDebt = Math.max(0, user.debt || 0); // XAF
+                    let currentUsd = user.usdBalance ?? 0;
 
-            let remainingAmountUsd = amount;
-            let currentDebt = Math.max(0, user.debt || 0); // XAF
-            let currentUsd = user.usdBalance;
+                    // Settle debt BEFORE applying USD credit (convert USD->XAF at 500)
+                    if (remainingAmountUsd > 0 && currentDebt > 0) {
+                        const xafCoverableByUsd = CurrencyConverter.usdToXafWithdrawal(remainingAmountUsd); // 500 XAF per USD
+                        const xafPaid = Math.min(currentDebt, xafCoverableByUsd);
+                        const usdUsed = Math.round((xafPaid / 500) * 100) / 100; // inverse of withdrawal rate
+                        remainingAmountUsd = Math.max(0, Math.round((remainingAmountUsd - usdUsed) * 100) / 100);
+                        currentDebt -= xafPaid;
+                    }
 
-            // Settle debt BEFORE applying USD credit (convert USD->XAF at 500)
-            if (remainingAmountUsd > 0 && currentDebt > 0) {
-                const xafCoverableByUsd = CurrencyConverter.usdToXafWithdrawal(remainingAmountUsd); // 500 XAF per USD
-                const xafPaid = Math.min(currentDebt, xafCoverableByUsd);
-                const usdUsed = Math.round((xafPaid / 500) * 100) / 100; // inverse of withdrawal rate
-                remainingAmountUsd = Math.max(0, Math.round((remainingAmountUsd - usdUsed) * 100) / 100);
-                currentDebt -= xafPaid;
+                    // Apply remaining USD change to balance
+                    if (remainingAmountUsd !== 0) {
+                        currentUsd = Math.round((currentUsd + remainingAmountUsd) * 100) / 100;
+                    }
+
+                    // Settle debt AFTER update using any remaining USD
+                    if (currentDebt > 0 && currentUsd > 0) {
+                        const xafCoverableByUsd = CurrencyConverter.usdToXafWithdrawal(currentUsd);
+                        const xafPaid = Math.min(currentDebt, xafCoverableByUsd);
+                        const usdUsed = Math.round((xafPaid / 500) * 100) / 100;
+                        currentUsd = Math.max(0, Math.round((currentUsd - usdUsed) * 100) / 100);
+                        currentDebt -= xafPaid;
+                    }
+                    return {
+                        set: { usdBalance: currentUsd, debt: currentDebt },
+                        balanceDelta: currentUsd - (user.usdBalance ?? 0),
+                        debtDelta: currentDebt - (user.debt || 0),
+                    };
+                },
+            });
+            if (out.pendingConflict) {
+                throw new Error(`USD balance movement ${out.reference} is pending review; refusing to apply it twice`);
             }
-
-            // Apply remaining USD change to balance
-            if (remainingAmountUsd !== 0) {
-                currentUsd = Math.round((currentUsd + remainingAmountUsd) * 100) / 100;
-            }
-
-            // Settle debt AFTER update using any remaining USD
-            if (currentDebt > 0 && currentUsd > 0) {
-                const xafCoverableByUsd = CurrencyConverter.usdToXafWithdrawal(currentUsd);
-                const xafPaid = Math.min(currentDebt, xafCoverableByUsd);
-                const usdUsed = Math.round((xafPaid / 500) * 100) / 100;
-                currentUsd = Math.max(0, Math.round((currentUsd - usdUsed) * 100) / 100);
-                currentDebt -= xafPaid;
-            }
-
-            const updated = await userRepository.updateById(userId, { usdBalance: currentUsd, debt: currentDebt });
-            return updated ? updated.usdBalance : null;
+            if (out.guardFailed) throw new InsufficientAvailableBalanceError();
+            return out.user ? out.user.usdBalance : null;
         } catch (error) {
             log.error(`Error updating USD balance for user ${userId}`, error);
             throw error;
@@ -1076,7 +1175,7 @@ export class UserService {
                 return { success: false, message: 'User not found' };
             }
 
-            if (user.usdBalance < usdAmount) {
+            if (!(usdAmount > 0) || (user.usdBalance ?? 0) - (user.reservedUsdBalance ?? 0) < usdAmount) {
                 return { success: false, message: 'Insufficient USD balance' };
             }
 
@@ -1092,9 +1191,11 @@ export class UserService {
             const xafAmount = CurrencyConverter.usdToXafWithdrawal(usdAmount);
             const conversionRate = CURRENCY_CONVERSION_RATES.USD_TO_XAF_WITHDRAWAL;
 
-            // Update both balances
-            await userRepository.updateUsdBalance(userId, -usdAmount);
-            await userRepository.updateBalance(userId, xafAmount);
+            // One open conversion per member; guarded debit, then credit (retried by a job, never undone).
+            const conv = await convertBalance({ userId, from: 'USD', fromAmount: usdAmount, to: 'XAF', toAmount: xafAmount });
+            if (conv.outcome === 'insufficient') return { success: false, message: 'Insufficient USD balance' };
+            if (conv.outcome === 'busy') return { success: false, message: 'Une conversion est déjà en cours : réessayez dans quelques minutes.' };
+            if (conv.outcome === 'credit_pending') return { success: false, message: 'Conversion en cours de finalisation : le montant converti sera crédité automatiquement.' };
 
             // Create conversion transaction record
             try {
@@ -1143,7 +1244,7 @@ export class UserService {
                 return { success: false, message: 'User not found' };
             }
 
-            if (user.balance < xafAmount) {
+            if (!(xafAmount > 0) || (user.balance ?? 0) - Math.max(0, user.debt || 0) - (user.reservedBalance ?? 0) < xafAmount) {
                 return { success: false, message: 'Insufficient XAF balance' };
             }
 
@@ -1159,9 +1260,11 @@ export class UserService {
             const usdAmount = CurrencyConverter.xafToUsd(xafAmount);
             const conversionRate = CURRENCY_CONVERSION_RATES.XAF_TO_USD;
 
-            // Update both balances
-            await userRepository.updateBalance(userId, -xafAmount);
-            await userRepository.updateUsdBalance(userId, usdAmount);
+            // One open conversion per member; guarded debit, then credit (retried by a job, never undone).
+            const conv = await convertBalance({ userId, from: 'XAF', fromAmount: xafAmount, to: 'USD', toAmount: usdAmount });
+            if (conv.outcome === 'insufficient') return { success: false, message: 'Insufficient XAF balance' };
+            if (conv.outcome === 'busy') return { success: false, message: 'Une conversion est déjà en cours : réessayez dans quelques minutes.' };
+            if (conv.outcome === 'credit_pending') return { success: false, message: 'Conversion en cours de finalisation : le montant converti sera crédité automatiquement.' };
 
             // Create conversion transaction record
             try {
@@ -1832,33 +1935,74 @@ export class UserService {
     }
 
     /**
-     * Update user's crypto wallet information
-     * @param userId User ID
-     * @param walletAddress Crypto wallet address
-     * @param currency Crypto currency
-     * @returns Success status
+     * The old one-step save (PUT /users/crypto/wallet). It now only accepts the
+     * wallet the member already has: setting or changing a wallet goes through
+     * requestCryptoWalletChange / confirmCryptoWalletChange (password + code
+     * sent to the account email, 48 h withdrawal lock when replacing one).
      */
     async updateUserCryptoWallet(userId: string | Types.ObjectId, walletAddress: string, currency: string): Promise<{
         success: boolean;
         message?: string;
     }> {
-        try {
-            const user = await userRepository.findById(userId);
-            if (!user) {
-                return { success: false, message: 'User not found' };
-            }
-
-            await userRepository.updateById(userId, {
-                cryptoWalletAddress: walletAddress,
-                cryptoWalletCurrency: currency
-            });
-
-            log.info(`Crypto wallet updated for user ${userId}: ${currency} - ${walletAddress.substring(0, 10)}...`);
-            return { success: true };
-        } catch (error: any) {
-            log.error(`Error updating crypto wallet for user ${userId}:`, error);
-            return { success: false, message: 'Error updating crypto wallet' };
+        const user = await userRepository.findById(userId);
+        if (!user) {
+            return { success: false, message: 'User not found' };
         }
+        if (isSameCryptoWallet(user, walletAddress, currency)) {
+            return { success: true };
+        }
+        throw new CryptoWalletChangeNeedsCodeError();
+    }
+
+    /**
+     * Sets or changes the wallet that receives crypto withdrawals (Security plan
+     * Phase 0 + 3): the account password and a code from the member's
+     * authenticator app (or a backup code). No authenticator yet → 403
+     * AUTHENTICATOR_REQUIRED, the app opens the setup. Replacing a wallet locks
+     * withdrawals and alerts the account e-mail; a first wallet locks nothing.
+     */
+    async changeCryptoWallet(
+        userId: string | Types.ObjectId,
+        input: { cryptoWalletAddress?: unknown; cryptoWalletCurrency?: unknown; password?: unknown; code?: unknown },
+    ): Promise<{ cryptoWalletAddress: string; cryptoWalletCurrency: string; withdrawalsLockedUntil: string | null }> {
+        const currency = normalizeCryptoCurrency(input.cryptoWalletCurrency);
+        if (!currency) {
+            throw new AppError('Choisissez la cryptomonnaie de votre portefeuille.', 400);
+        }
+        const address = normalizeCryptoAddress(input.cryptoWalletAddress, currency);
+        if (!address) {
+            throw new AppError(`Cette adresse n’est pas une adresse ${currency} valide. Vérifiez-la : une erreur ferait perdre l’argent.`, 400);
+        }
+        const user = await UserModel.findById(userId).select('+password');
+        if (!user || user.blocked || user.deleted) {
+            throw new AppError('User account is inactive or not found.', 403);
+        }
+        if (isSameCryptoWallet(user, address, currency)) {
+            throw new AppError('C’est déjà votre portefeuille crypto.', 400);
+        }
+        if (!(await memberAuthService.isEnabled(user._id))) {
+            throw new AuthenticatorRequiredError();
+        }
+        const password = typeof input.password === 'string' ? input.password : '';
+        if (!password || !user.password || !(await bcrypt.compare(password, user.password))) {
+            throw new AppError('Mot de passe incorrect.', 400);
+        }
+        await memberAuthService.verifyCode(user._id, input.code, 'crypto_change');
+
+        const hadWallet = !!user.cryptoWalletAddress;
+        const lock = hadWallet ? withdrawalLockFields('crypto_change') : null;
+        await userRepository.updateById(user._id, {
+            cryptoWalletAddress: address,
+            cryptoWalletCurrency: currency,
+            ...(lock ?? {}),
+        });
+        if (lock) {
+            alertContactChange({ userId: user._id, previousEmail: user.email, reason: 'crypto_change', newValue: address });
+            log.warn(`Crypto wallet of user ${userId} changed (now ${currency}, ending ${addressTail(address)}): withdrawals locked until ${lock.withdrawalsLockedUntil.toISOString()}`);
+        } else {
+            log.info(`Crypto wallet of user ${userId} set (${currency}, ending ${addressTail(address)})`);
+        }
+        return { cryptoWalletAddress: address, cryptoWalletCurrency: currency, withdrawalsLockedUntil: lock ? lock.withdrawalsLockedUntil.toISOString() : null };
     }
 
     /**
@@ -2113,118 +2257,26 @@ export class UserService {
     }
 
     /**
-     * Logs in an admin user.
-     * Verifies credentials and checks for ADMIN role.
-     * Step one of two: checks the password and emails a login code.
-     * @param email - Admin's email.
-     * @param passwordAttempt - Admin's password.
-     * @param ipAddress - Optional IP address for logging/auditing.
-     * @returns The user id for step two (`verifyAdminLoginOtp`); no token yet.
+     * First admin sign-in (no authenticator yet): the emailed code proves the
+     * account's mailbox before an authenticator is enrolled. Used by
+     * admin-auth.service only.
      */
-    async loginAdmin(
-        email: string,
-        passwordAttempt: string,
-        ipAddress?: string
-    ): Promise<{ otpRequired: true; userId: string; otpSent: boolean; otpRetryAfterSeconds: number }> {
-        if (!email || !passwordAttempt) {
-            log.warn('Admin login attempt failed: Email and password are required.');
-            throw new Error('Email and password are required');
-        }
-
-        const user = await userRepository.findByEmail(email, true); // Need password
-
-        if (!user || !user.password) {
-            log.warn(`Admin login attempt failed: User not found or no password for email: ${email}`);
-            throw new Error('Invalid email or password');
-        }
-
-        // --- Role Check ---
-        // Staff roles sign in to the admin; each service still decides what a
-        // role may call (user-service admin routes stay ADMIN-only).
-        const STAFF_ROLES: string[] = ADMIN_CAPABLE_ROLES;
-        if (!STAFF_ROLES.includes(user.role)) {
-            log.warn(`Admin login attempt failed: User ${email} has no staff role.`);
-            throw new Error('Access Denied: Not an admin user');
-        }
-        // --- End Role Check ---
-
-        const isMatch = await bcrypt.compare(passwordAttempt, user.password);
-        if (!isMatch) {
-            log.warn(`Admin login attempt failed: Invalid password for admin: ${email}`);
-            throw new Error('Invalid email or password');
-        }
-
-        if (user.blocked) {
-            log.warn(`Admin login attempt failed: Admin account ${email} is blocked.`);
-            throw new Error('User account is blocked');
-        }
-
-        if (user.deleted) {
-            log.warn(`Admin login attempt failed: Admin account ${email} is deleted.`);
-            throw new Error('User account is deleted');
-        }
-
-        // A password alone no longer opens the admin. On 2026-10-21/22 accounts
-        // that held the admin role signed in with nothing but a password and
-        // drained members' wallets; a second factor sent to the account's email
-        // is now required before any admin token is issued.
-        let issued: { sent: boolean; retryAfterSeconds: number };
-        try {
-            issued = await this.issueAccountAccessOtp(user, { channelOverride: 'email', purpose: 'adminLogin' });
-        } catch (otpError) {
-            log.error(`Failed to send admin login code for ${email}`, otpError);
-            throw new Error('Login failed: could not send the verification code.');
-        }
-
-        log.info(`Admin password verified for ${email}; login code ${issued.sent ? 'sent' : 'throttled'} (ip ${ipAddress || 'unknown'}).`);
-        return {
-            otpRequired: true,
-            userId: user._id.toString(),
-            otpSent: issued.sent,
-            otpRetryAfterSeconds: issued.retryAfterSeconds,
-        };
+    async sendAdminEnrolmentCode(user: IUser): Promise<{ sent: boolean; retryAfterSeconds: number }> {
+        return this.issueAccountAccessOtp(user, { channelOverride: 'email', purpose: 'adminLogin' });
     }
 
-    /**
-     * Second step of the admin login: checks the emailed code and only then
-     * issues the admin token. Role, block and deletion are re-read from the
-     * database here, not trusted from the first step.
-     */
-    async verifyAdminLoginOtp(
-        userId: string,
-        otpCode: string,
-        ipAddress?: string
-    ): Promise<{ token: string; user: Omit<IUser, 'password' | 'otps' | 'contactsOtps' | 'token'> }> {
-        if (!userId || !otpCode || !Types.ObjectId.isValid(userId)) {
-            throw new Error('Invalid code');
-        }
-        const user = await userRepository.findById(userId);
-        const STAFF_ROLES: string[] = ADMIN_CAPABLE_ROLES;
-        if (!user || !STAFF_ROLES.includes(user.role) || user.blocked || user.deleted) {
-            log.warn(`Admin login code refused for ${userId}: not an active staff account.`);
-            throw new Error('Invalid code');
-        }
-
+    /** Checks and consumes an emailed sign-in code (never a change-of-contact code). */
+    async consumeAdminEnrolmentCode(user: IUser, code: string): Promise<boolean> {
         const now = new Date();
-        const valid = (user.otps || []).some(otp => otpMatches(otp.code, otpCode) && otp.expiration > now);
-        if (!valid) {
-            log.warn(`Admin login code refused for ${user.email} (ip ${ipAddress || 'unknown'}).`);
-            throw new Error('Invalid or expired code');
-        }
-        await userRepository.clearOtps(user._id, 'otps');
+        const valid = (user.otps || []).some(otp => !otp.purpose && otpMatches(otp.code, code) && otp.expiration > now);
+        if (valid) await userRepository.clearOtps(user._id, 'otps');
+        return valid;
+    }
 
-        if (ipAddress && ipAddress !== user.ipAddress) {
-            userRepository.updateIpAddress(user._id, { ipAddress });
-        }
-
-        const token = signToken({ userId: user._id, id: user._id, email: user.email, role: user.role });
-        await userRepository.updateById(user._id, { token });
-
-        log.info(`Admin user ${user.email} logged in successfully (ip ${ipAddress || 'unknown'}).`);
-        // The admin shows only the modules the account may open; the gateway
-        // enforces the same map on every call (GET /users/admin/me/access refreshes it).
+    /** The admin's profile as the admin app shows it, with their module rights. */
+    adminProfile(user: IUser) {
         const permissions = effectivePermissions(user.role, toPlainPermissions(user.adminPermissions));
-        return { token, user: { ...this.mapUserToResponse(user), adminPermissions: permissions } as any };
+        return { ...this.mapUserToResponse(user), adminPermissions: permissions } as any;
     }
 
     /**
@@ -2979,17 +3031,23 @@ export class UserService {
         // member's own change does: the October 2026 drain went through an
         // admin account. Forms resend unchanged values, so compare first.
         let contactChange: { reason: WithdrawalLockReason; newValue: string; previousEmail?: string } | null = null;
-        if (allowedAdminUpdates.email !== undefined || allowedAdminUpdates.phoneNumber !== undefined) {
+        if (allowedAdminUpdates.email !== undefined || allowedAdminUpdates.phoneNumber !== undefined
+            || allowedAdminUpdates.momoNumber !== undefined || allowedAdminUpdates.momoOperator !== undefined) {
             const current = await userRepository.findById(userId);
             if (current) {
                 const emailChanged = allowedAdminUpdates.email !== undefined
                     && String(allowedAdminUpdates.email).trim().toLowerCase() !== (current.email || '').toLowerCase();
                 const phoneChanged = allowedAdminUpdates.phoneNumber !== undefined
                     && !isSamePhoneNumber(current.phoneNumber, allowedAdminUpdates.phoneNumber);
+                // Replacing an existing MoMo number locks too (Security plan Phase 0).
+                const momoChanged = !!current.momoNumber
+                    && !isSameMomo(current, allowedAdminUpdates, normalizeCountryName(current.country));
                 if (emailChanged) {
                     contactChange = { reason: 'email_change', newValue: String(allowedAdminUpdates.email), previousEmail: current.email };
                 } else if (phoneChanged) {
                     contactChange = { reason: 'phone_change', newValue: String(allowedAdminUpdates.phoneNumber), previousEmail: current.email };
+                } else if (momoChanged) {
+                    contactChange = { reason: 'momo_change', newValue: String(allowedAdminUpdates.momoNumber || current.momoNumber), previousEmail: current.email };
                 }
             }
         }
@@ -3009,7 +3067,7 @@ export class UserService {
             const updatedUser = await userRepository.updateById(userId, allowedAdminUpdates);
             log.info(`Admin successfully updated user ${userId}`);
             if (updatedUser && contactChange) {
-                log.warn(`Admin changed the ${contactChange.reason === 'email_change' ? 'email' : 'phone'} of user ${userId}: withdrawals locked until ${allowedAdminUpdates.withdrawalsLockedUntil?.toISOString()}`);
+                log.warn(`Admin changed the ${contactChange.reason === 'email_change' ? 'email' : contactChange.reason === 'momo_change' ? 'MoMo details' : 'phone'} of user ${userId}: withdrawals locked until ${allowedAdminUpdates.withdrawalsLockedUntil?.toISOString()}`);
                 alertContactChange({ userId, ...contactChange });
             }
             return updatedUser; // Return updated user
@@ -3055,29 +3113,61 @@ export class UserService {
         if (!reason || typeof reason !== 'string' || reason.trim().length === 0) {
             throw new Error('Reason is required for balance adjustment.');
         }
+        // A real explanation, kept on the transaction (2026-11-22): "ok", "test" are not enough.
+        if (reason.trim().length < ADMIN_MONEY_REASON_MIN) {
+            throw new Error(`Invalid reason: explain the adjustment in at least ${ADMIN_MONEY_REASON_MIN} characters.`);
+        }
+        if (!Number.isFinite(amount) || amount === 0) {
+            throw new Error('Invalid amount for balance adjustment.');
+        }
         if (target !== 'main' && target !== 'activation') {
             throw new Error("Invalid balance target: expected 'main' or 'activation'.");
         }
 
         try {
-            let updatedUser;
+            let updatedUser: IUser | null;
             if (target === 'activation') {
-                // A debit must not be able to push the activation balance below
-                // zero: the sponsoring flow assumes it never is, and a negative
-                // one would silently hand out free activations.
-                if (amount < 0) {
-                    const current = await userRepository.findById(userId);
-                    if (!current) {
-                        log.warn(`Admin balance adjustment failed: User ${userId} not found.`);
-                        return null;
-                    }
-                    if ((current.activationBalance ?? 0) + amount < 0) {
-                        throw new Error('Insufficient activation balance for this adjustment.');
-                    }
+                // Recorded like the main balance since 2026-11-22 (it used to leave no
+                // transaction): pending first (refused if payment-service cannot record it),
+                // then ONE guarded write (a debit never takes it below zero, even with two
+                // admins at once: the sponsoring flow assumes it never is), then closed.
+                const current = await userRepository.findById(userId);
+                if (!current) {
+                    log.warn(`Admin balance adjustment failed: User ${userId} not found.`);
+                    return null;
                 }
-                updatedUser = await userRepository.updateActivationBalance(userId, amount);
+                if (amount < 0 && (current.activationBalance ?? 0) + amount < 0) {
+                    throw new Error('Insufficient activation balance for this adjustment.');
+                }
+                const reference = `admin-adjust-activation:${new Types.ObjectId().toHexString()}`;
+                const base = { userId: userId.toString(), amount, reason: reason.trim(), adminId: adminUserId.toString(), reference, balance: 'activation' as const };
+                await paymentService.recordAdjustmentTransaction({ ...base, status: 'pending' });
+                updatedUser = await userRepository.adjustActivationBalanceGuarded(userId, amount, { reference, description: `Ajustement admin: ${reason.trim()}`.slice(0, 500) });
+                await paymentService.recordAdjustmentTransaction({ ...base, status: updatedUser ? 'completed' : 'failed' })
+                    .catch((e: any) => log.error(`Activation adjustment ${reference} ${updatedUser ? 'applied' : 'refused'} but its transaction could not be closed: ${e.message}`));
+                if (!updatedUser) throw new Error('Insufficient activation balance for this adjustment.');
             } else {
-                updatedUser = await userRepository.updateBalance(userId, amount);
+                // Main balance: a transaction is recorded in payment-service first
+                // (refused if payment-service cannot record it), then the balance
+                // moves once under the same ledger reference.
+                const reference = `admin-adjust:${new Types.ObjectId().toHexString()}`;
+                const recorded = await paymentService.recordAdjustmentTransaction({
+                    userId: userId.toString(), amount, reason: reason.trim(), adminId: adminUserId.toString(), reference, status: 'pending',
+                });
+                try {
+                    updatedUser = await userRepository.updateBalance(userId, amount, {
+                        reference, source: 'admin-adjust', description: `Ajustement admin: ${reason.trim()}`.slice(0, 500),
+                    });
+                } catch (moveError) {
+                    await paymentService.recordAdjustmentTransaction({
+                        userId: userId.toString(), amount, reason: reason.trim(), adminId: adminUserId.toString(), reference, status: 'failed',
+                    }).catch(() => undefined);
+                    throw moveError;
+                }
+                await paymentService.recordAdjustmentTransaction({
+                    userId: userId.toString(), amount, reason: reason.trim(), adminId: adminUserId.toString(), reference,
+                    status: updatedUser ? 'completed' : 'failed',
+                }).catch((e: any) => log.error(`Adjustment ${reference} applied but its transaction ${recorded.transactionId} could not be marked completed: ${e.message}`));
             }
 
             if (updatedUser) {
@@ -4021,6 +4111,25 @@ export class UserService {
         }
     }
 
+    /** Whether a code can reach the account's owner (e-mail, or WhatsApp when WhatsApp codes are on). */
+    canReachOwnerForCode(user: IUser): boolean {
+        return !!user.email || (whatsappOtpEnabled() && !!user.phoneNumber);
+    }
+
+    /**
+     * Sends the code that confirms a MoMo or crypto wallet change to the
+     * account's owner, on the channel they chose for their codes (e-mail or
+     * WhatsApp, WhatsApp mirrored to e-mail as for sign-in codes). Returns
+     * where it went, masked, for the confirmation screen.
+     */
+    async sendChangeCodeToOwner(user: IUser, code: string, purpose: 'changeMomo' | 'changeCrypto' | 'setupAuthenticator'): Promise<string> {
+        const { channel, recipient } = this.getOtpDeliveryInfo(user);
+        await this.sendAccountAccessOtp(user, code, { purpose });
+        if (channel !== DeliveryChannel.WHATSAPP) return maskEmail(recipient);
+        const whatsapp = `WhatsApp ${maskPhone(recipient)}`;
+        return user.email ? `${whatsapp} et ${maskEmail(user.email)}` : whatsapp;
+    }
+
     /**
      * Sends a sign-in OTP on the user's preferred channel, mirroring it to their
      * email whenever that channel is WhatsApp.
@@ -4124,7 +4233,7 @@ export class UserService {
      * @param newEmail - The new email address to verify.
      * @returns Promise<void>
      */
-    async requestChangeEmailOtp(userId: string | Types.ObjectId, rawNewEmail: string, password?: string): Promise<void> {
+    async requestChangeEmailOtp(userId: string | Types.ObjectId, rawNewEmail: string, password?: string, authCode?: unknown): Promise<void> {
         const purpose = 'changeEmail';
         const newEmail = typeof rawNewEmail === 'string' ? rawNewEmail.trim().toLowerCase() : '';
         log.info(`Change email OTP requested for user ${userId} to new email: ${newEmail}`);
@@ -4156,6 +4265,10 @@ export class UserService {
         if (existingUserWithNewEmail && existingUserWithNewEmail._id.toString() !== userId.toString()) {
             throw new AppError('Cette adresse e-mail est déjà utilisée par un autre compte.', 409);
         }
+
+        // Security plan Phase 3 part 2: a member with an authenticator app confirms with its code
+        // (checked last, so a refused address never spends a backup code). A resend needs none.
+        if (!isResend) await memberAuthService.requireCodeIfEnabled(currentUser._id, authCode, 'email_change');
 
         // 4. A code that confirms only this change, to this address.
         const otpCode = await this.generateAndStoreOtp(currentUser._id, 'otps', 10, { purpose: 'changeEmail', target: newEmail });
@@ -4189,7 +4302,8 @@ export class UserService {
         email: string,
         newPassword: string,
         otpCode?: string,
-        passwordResetToken?: string
+        passwordResetToken?: string,
+        authCode?: unknown,
     ): Promise<void> {
         log.info(`Password reset attempt for email: ${email}`);
 
@@ -4213,6 +4327,9 @@ export class UserService {
         if (passwordResetToken) {
             if (user.passwordResetToken === passwordResetToken && user.passwordResetTokenExpiration && user.passwordResetTokenExpiration > now) {
                 log.info(`Password reset token validated successfully for user ${user.email}.`);
+                // Phase 3 part 2: a member with an authenticator app also gives its code. Checked
+                // before the token is spent, so "code required" lets the page ask and send again.
+                await memberAuthService.requireCodeIfEnabled(user._id, authCode, 'password_reset');
                 validationSuccess = true;
                 // Clear the password reset token immediately after successful validation
                 await userRepository.clearPasswordResetToken(user._id);
@@ -4225,6 +4342,7 @@ export class UserService {
             const matchingOtp = user.otps.find(otp => !otp.purpose && otpMatches(otp.code, otpCode) && otp.expiration > now);
             if (matchingOtp) {
                 log.info(`OTP validated successfully for user ${user.email}.`);
+                await memberAuthService.requireCodeIfEnabled(user._id, authCode, 'password_reset');
                 validationSuccess = true;
                 // Clear all general OTPs for security
                 await userRepository.clearOtps(user._id, 'otps');
@@ -4329,7 +4447,7 @@ export class UserService {
      * @param newPhoneNumber - The new phone number to verify.
      * @returns Promise<void>
      */
-    async requestChangePhoneOtp(userId: string | Types.ObjectId, newPhoneNumber: string): Promise<void> {
+    async requestChangePhoneOtp(userId: string | Types.ObjectId, newPhoneNumber: string, authCode?: unknown): Promise<void> {
         const purpose = 'changePhone';
         log.info(`Change phone OTP requested for user ${userId} to new phone: ${newPhoneNumber}`);
 
@@ -4356,6 +4474,12 @@ export class UserService {
             // This shouldn't happen if the user is authenticated, but check anyway.
             throw new AppError('User account is inactive or not found.', 403);
         }
+
+        // Security plan Phase 3 part 2: a member with an authenticator app confirms with its code.
+        // "Renvoyer le code" for the same number, while its code is live, needs none.
+        const isResend = (currentUser.otps || []).some(o =>
+            o.purpose === 'changePhone' && o.target === normalizedPhoneNumber && new Date(o.expiration) > new Date());
+        if (!isResend) await memberAuthService.requireCodeIfEnabled(currentUser._id, authCode, 'phone_change');
 
         // 4. A code that confirms only this change, to this number.
         const otpCode = await this.generateAndStoreOtp(currentUser._id, 'otps', 10, { purpose: 'changePhone', target: normalizedPhoneNumber });
@@ -4445,8 +4569,64 @@ export class UserService {
         // await notificationService.sendPhoneChangeConfirmation(user.id, user.phoneNumber /* old phone */, normalizedPhoneNumber, user.name);
     }
 
+    /**
+     * Sets or changes the Mobile Money number that receives withdrawals
+     * (Security plan Phase 0 + 3): the account password and a code from the
+     * member's authenticator app (or a backup code). No authenticator yet → 403
+     * AUTHENTICATOR_REQUIRED. Replacing a number locks withdrawals for
+     * WITHDRAWAL_LOCK_HOURS_AFTER_CONTACT_CHANGE hours and alerts the account
+     * e-mail; a first number locks nothing.
+     */
+    async changeMomo(
+        userId: string | Types.ObjectId,
+        input: { momoNumber?: unknown; momoOperator?: unknown; password?: unknown; code?: unknown },
+    ): Promise<{ momoNumber: string; momoOperator: string; withdrawalsLockedUntil: string | null }> {
+        const operator = normalizeMomoOperator(input.momoOperator);
+        if (!MOMO_OPERATOR_PATTERN.test(operator)) {
+            throw new AppError('Choisissez votre opérateur Mobile Money.', 400);
+        }
+        const user = await UserModel.findById(userId).select('+password');
+        if (!user || user.blocked || user.deleted) {
+            throw new AppError('User account is inactive or not found.', 403);
+        }
+        const country = normalizeCountryName(user.country);
+        const number = normalizeMomoNumber(input.momoNumber, country);
+        if (!number) {
+            throw new AppError('Numéro Mobile Money invalide.', 400);
+        }
+        if (user.momoNumber && user.momoOperator && isSameMomo(user, { momoNumber: number, momoOperator: operator }, country)) {
+            throw new AppError('C’est déjà votre numéro Mobile Money.', 400);
+        }
+        if (!(await memberAuthService.isEnabled(user._id))) {
+            throw new AuthenticatorRequiredError();
+        }
+        const password = typeof input.password === 'string' ? input.password : '';
+        if (!password || !user.password || !(await bcrypt.compare(password, user.password))) {
+            throw new AppError('Mot de passe incorrect.', 400);
+        }
+        await memberAuthService.verifyCode(user._id, input.code, 'momo_change');
+
+        // A first number, or the operator added to a number saved without it, locks nothing.
+        const lock = momoChangeLocks(user, number, country) ? withdrawalLockFields('momo_change') : null;
+        await userRepository.updateById(user._id, {
+            momoNumber: number,
+            momoOperator: operator,
+            ...(lock ?? {}),
+        });
+        if (lock) {
+            alertContactChange({ userId: user._id, previousEmail: user.email, reason: 'momo_change', newValue: number });
+            log.warn(`MoMo details of user ${userId} changed (now ending ${number.slice(-3)}, ${operator}): withdrawals locked until ${lock.withdrawalsLockedUntil.toISOString()}`);
+        } else {
+            log.info(`MoMo details of user ${userId} set (ending ${number.slice(-3)}, ${operator})`);
+        }
+        return { momoNumber: number, momoOperator: operator, withdrawalsLockedUntil: lock ? lock.withdrawalsLockedUntil.toISOString() : null };
+    }
+
     /** Whether withdrawals are blocked after an email/phone change (utils/withdrawal-lock.ts). */
     async getWithdrawalLock(userId: string | Types.ObjectId): Promise<WithdrawalLockStatus | null> {
+        // Payout seal first: a destination changed outside the app freezes the money right here, so
+        // this very withdrawal (or approval) is refused (services/payout-seal.service.ts).
+        await checkPayoutSeal(userId, 'withdrawal check').catch((e) => log.error(`payout seal check failed for ${userId}: ${e?.message}`));
         const user = await userRepository.findById(userId);
         return user ? withdrawalLockStatus(user) : null;
     }

@@ -24,11 +24,11 @@ describe('moduleForPath', () => {
     }
   });
 
-  it('maps every signed-in route of App.tsx to a module (except /logout)', () => {
+  it('maps every signed-in route of App.tsx to a module (except the open /logout and /securite)', () => {
     const paths = appRoutePaths();
     expect(paths.length).toBeGreaterThan(40);
     for (const path of paths) {
-      if (path === '/logout') continue;
+      if (path === '/logout' || path === '/securite') continue; // every account: sign-out, own authenticator
       expect(moduleForPath(path), path).not.toBeNull();
     }
   });
@@ -42,6 +42,7 @@ describe('moduleForPath', () => {
     ['/transactions', 'finance'],
     ['/account-transactions', 'finance'],
     ['/user-analytics', 'finance'],
+    ['/comptes-dormants', 'finance'],
     ['/fix-provider-issues', 'payments'],
     ['/fix-moneyfusion-withdrawals', 'payments'],
     ['/fix-feexpay-payments', 'payments'],
@@ -52,6 +53,11 @@ describe('moduleForPath', () => {
     ['/tombola', 'tombola'],
     ['/tombola/draw/2026-11', 'tombola'],
     ['/impact-challenges/42', 'impactChallenge'],
+    ['/sbc-impact', 'impactChallenge'],
+    ['/sbc-impact/6a0000000000000000000001', 'impactChallenge'],
+    ['/sbc-impact/tombola', 'impactChallenge'],
+    ['/sbc-impact/vitrine', 'impactChallenge'],
+    ['/sbc-impact/vitrine/6a0000000000000000000002', 'impactChallenge'],
     ['/sbclove', 'sbclove'],
     ['/ads-network/manual-verifications', 'adsProofs'],
     ['/ads-network', 'ads'],

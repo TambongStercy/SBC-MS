@@ -19,6 +19,9 @@ import FixFeexpayPaymentsPage from './pages/FixFeexpayPaymentsPage';
 import FixMoneyFusionWithdrawalsPage from './pages/FixMoneyFusionWithdrawalsPage';
 import FixCinetPayWithdrawalsPage from './pages/FixCinetPayWithdrawalsPage';
 import FixProviderIssuesPage from './pages/FixProviderIssuesPage';
+import PaymentConversionPage from './pages/PaymentConversionPage';
+import ActivityPage from './pages/ActivityPage';
+import DormantAccountsPage from './pages/DormantAccountsPage';
 import ManualPaymentRecoveryPage from './pages/ManualPaymentRecoveryPage';
 import StorageMonitoringPage from './pages/StorageMonitoringPage';
 import RelanceDashboardPage from './pages/RelanceDashboardPage';
@@ -30,10 +33,16 @@ import WithdrawalHistoryPage from './pages/WithdrawalHistoryPage';
 import UserFinancialAnalyticsPage from './pages/UserFinancialAnalyticsPage';
 import UserRolesManagement from './pages/UserRolesManagement';
 import TeamPage from './pages/TeamPage';
+import SecurityPage from './pages/SecurityPage';
 import ChatPage from './pages/ChatPage';
 import StatusPage from './pages/StatusPage';
 import ImpactChallengePage from './pages/ImpactChallengePage';
 import ChallengeDetailsPage from './pages/ChallengeDetailsPage';
+import SbcImpactEditionsPage from './pages/SbcImpactEditionsPage';
+import SbcImpactEditionPage from './pages/SbcImpactEditionPage';
+import SbcImpactTombolaHistoryPage from './pages/SbcImpactTombolaHistoryPage';
+import SbcImpactShowcasePage from './pages/SbcImpactShowcasePage';
+import SbcImpactShowcaseDetailPage from './pages/SbcImpactShowcaseDetailPage';
 import AdsNetworkDashboardPage from './pages/AdsNetworkDashboardPage';
 import AdsNetworkReviewPage from './pages/AdsNetworkReviewPage';
 import AdsNetworkManualVerifyPage from './pages/AdsNetworkManualVerifyPage';
@@ -51,29 +60,36 @@ import EventTicketsPage from './pages/EventTicketsPage';
 import EventAnimationPage from './pages/EventAnimationPage';
 import { SocketProvider } from './contexts/SocketContext';
 import { AppShell } from './shell/AppShell';
+import AdminCodePrompt from './components/common/AdminCodePrompt';
 
 function App() {
   return (
     <SocketProvider>
+      {/* Security plan Phase 3 item 6: the admin's code before a money action. */}
+      <AdminCodePrompt />
       <Routes>
         <Route path="/login" element={<Login />} />
 
         <Route element={<ProtectedRoute />}>
           {/* Every signed-in page is drawn inside the shell (sidebar, header, phone bars). */}
           <Route element={<AppShell />}>
-            <Route path="/" element={<OverViewPage />} />
+            {/* Security plan Phase 11: the admin opens on the day's activity. */}
+            <Route path="/" element={<ActivityPage />} />
             <Route path="/dashboard" element={<OverViewPage />} />
             <Route path="/users" element={<Users />} />
             <Route path="/partners" element={<Partners />} />
             <Route path="/products" element={<ProductsManagementPage />} />
             <Route path="/transactions" element={<TransactionManagementPage />} />
             <Route path="/account-transactions" element={<AccountTransactionsManagementPage />} />
+            {/* Security plan Phase 7: money held by accounts nobody uses. */}
+            <Route path="/comptes-dormants" element={<DormantAccountsPage />} />
             <Route path="/settings" element={<SettingsManagementPage />} />
             <Route path="/storage" element={<StorageMonitoringPage />} />
             <Route path="/tombola" element={<TombolaManagementPage />} />
             <Route path="/tombola/draw/:monthId" element={<TombolaDrawPage />} />
             <Route path="/sbclove" element={<SbcLoveManagementPage />} />
             <Route path="/logout" element={<Deconnexion />} />
+            <Route path="/securite" element={<SecurityPage />} />
             <Route path="/userpage/:userId" element={<UsersPage />} />
             <Route path="/notifications" element={<NotificationsPage />} />
             <Route path="/notifications/push" element={<PushAnnouncementsPage />} />
@@ -81,6 +97,7 @@ function App() {
             <Route path="/fix-moneyfusion-withdrawals" element={<FixMoneyFusionWithdrawalsPage />} />
             <Route path="/fix-cinetpay-withdrawals" element={<FixCinetPayWithdrawalsPage />} />
             <Route path="/fix-provider-issues" element={<FixProviderIssuesPage />} />
+            <Route path="/paiements" element={<PaymentConversionPage />} />
             <Route path="/manual-payment-recovery" element={<ManualPaymentRecoveryPage />} />
             <Route path="/relance/dashboard" element={<RelanceDashboardPage />} />
             <Route path="/relance/messages" element={<RelanceMessagesPage />} />
@@ -95,6 +112,11 @@ function App() {
             <Route path="/statuses" element={<StatusPage />} />
             <Route path="/impact-challenges" element={<ImpactChallengePage />} />
             <Route path="/impact-challenges/:challengeId" element={<ChallengeDetailsPage />} />
+            <Route path="/sbc-impact" element={<SbcImpactEditionsPage />} />
+            <Route path="/sbc-impact/tombola" element={<SbcImpactTombolaHistoryPage />} />
+            <Route path="/sbc-impact/vitrine" element={<SbcImpactShowcasePage />} />
+            <Route path="/sbc-impact/vitrine/:id" element={<SbcImpactShowcaseDetailPage />} />
+            <Route path="/sbc-impact/:id" element={<SbcImpactEditionPage />} />
             <Route path="/ads-network" element={<AdsNetworkDashboardPage />} />
             <Route path="/ads-network/review" element={<AdsNetworkReviewPage />} />
             <Route path="/ads-network/manual-verifications" element={<AdsNetworkManualVerifyPage />} />

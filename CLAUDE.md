@@ -208,8 +208,10 @@ with the original admin): moderator role and staff login (#300), member search
 and filters (#301, #303), admin story delete (#306), admin relance routes acting
 on every member's campaign + overview/parrains endpoints (#310), admin product
 removal (#314). Facts found while rebuilding — still true of the backend:
-- `POST /users/admin/users/:id/adjust-balance` changes the balance **without
-  writing any transaction** (log line only).
+- `POST /users/admin/users/:id/adjust-balance` (API only, no screen) now writes a
+  transaction and a ledger movement for the main balance (support phase 2) and, since
+  2026-11-22, a transaction for the activation balance too; it needs the admin's code
+  (see "Money actions need the admin's own code").
 - The live CinetPay balance (`/payments/admin/gateway-balances/live`) calls
   `getBalance()` without a country, so it is ONE country's balance (#305, open,
   fixes it).
@@ -262,7 +264,8 @@ Rufus: staff accounts get, per module, no access / read-only / write.
     because Express routes case-insensitively.
   - Rights come from `GET /users/internal/:id/admin-access`, cached 60 s, and a
     failed lookup refuses (503). A revoked account therefore keeps access for at
-    most a minute; tokens are not revocable.
+    most a minute. Since 2026-11-19 the same lookup checks the admin session
+    (see "Admin sign-in" below); signing out takes effect at once.
   - `ADMIN_ALLOWLIST` still applies to every admin call, staff included.
   - An admin path missing from the table is super-admin only, so a new route
     stays closed to staff until it is mapped.
@@ -292,6 +295,82 @@ Rufus: staff accounts get, per module, no access / read-only / write.
 - **Team API (super admin):** `GET /users/admin/staff`, `PUT /users/admin/staff/:id
   {permissions}` (makes the member `staff`), `DELETE /users/admin/staff/:id`
   (back to member); `GET /users/admin/me/access` for the signed-in account.
+
+### Admin sign-in: authenticator app, like the support desk (2026-11-19)
+
+Sterling: "It should be like support desk". The admin signs in with the password,
+then the 6-digit code of an authenticator app (Google/Microsoft Authenticator,
+2FAS), or a single-use backup code. user-service `services/admin-auth.service.ts`,
+routes `/users/admin/login`, `/login/email-code`, `/login/enroll/{start,confirm}`,
+`/login/totp`, `/logout`, `/me/security`, `/me/backup-codes`,
+`/staff/:id/reset-authenticator`.
+- **First sign-in of each admin** (all of them after the deploy): password, then a
+  code emailed to the account (proves the mailbox), then the authenticator is set
+  up from a QR code and 10 backup codes are shown once.
+- **Sessions:** the admin token carries `asid`. The gateway (and user-service's own
+  admin routes) refuse any admin call whose session is missing, signed out, idle
+  `ADMIN_IDLE_TIMEOUT_MIN` (30) or older than `ADMIN_SESSION_MAX_HOURS` (12):
+  401 `ADMIN_SESSION_ENDED`, the admin app goes back to the sign-in. **A member-app
+  token of an admin account no longer opens the admin** (it used to: same JWT,
+  same role).
+- **Lockout:** 5 failures (password or code) in 24 h lock the account 15 min,
+  then 1 h, then 24 h, and email the admin; a new device and a used backup code
+  email them too. Every refusal gives the same message.
+- **Storage:** secrets AES-256-GCM with `ADMIN_TOTP_ENC_KEY`, in their own
+  collections (`adminauths`, `adminsessions`, `adminloginchallenges`), never on
+  the user document.
+- **Lost phone:** sign in with a backup code; a super admin resets the
+  authenticator in Équipe (not their own). Last resort on the server:
+  `node dist/scripts/reset-admin-authenticator.js --email <email> [--apply]`.
+- **Deploy (prod and preprod): set `ADMIN_TOTP_ENC_KEY` in user-service `.env`
+  first** (`openssl rand -base64 32`, one per environment). Without it no admin can
+  sign in (503); members are unaffected. Never rotate it without resetting every
+  admin's authenticator. Check: `src/scripts/check-admin-authenticator.ts`
+  (Node 20/22), gateway `check-admin-permissions.ts`.
+- Still different from the desk: the admin token stays in localStorage (the admin
+  calls the API cross-origin, so the desk's httpOnly cookie would need an `/api`
+  location on the admin vhosts first). Since 2026-11-23 its requests are signed with a
+  browser key and the sign-in carries the robot check (Phase 9 part 4). Money actions do
+  re-check the code (below).
+- **Money actions need the admin's own code (2026-11-22, Security plan Phase 3 item 6).**
+  - **Where:** payment-service `requireAdminStepUp` guards withdrawal from a member's balance
+    (`/withdrawals/admin/user`), direct payouts (`/withdrawals/admin/direct`,
+    `/payouts/initiate`, `/payouts/test`), approve, bulk-approve and manual-complete.
+    Reject and manual-fail are not guarded.
+  - **How it is checked:** the code travels in the body (`adminCode` or `adminBackupCode`) and is
+    stripped before the handler. user-service `stepUp` checks it against the admin's
+    authenticator: used once, the same lockout as sign-in, a backup code is e-mailed.
+  - **Window:** a code opens a window of `ADMIN_STEPUP_MINUTES` (10) on that admin session
+    (`adminsessions.stepUpUntil`), so a batch of approvals needs one code.
+  - **Refused:** a token without `asid`; a signed-out session (401).
+  - **User-service down:** 503 (fails closed).
+  - **Codes:** `ADMIN_CODE_REQUIRED` / `ADMIN_CODE_INVALID` / `ADMIN_CODE_LOCKED`. The admin app
+    (`apiClient` interceptor + `AdminCodePrompt`) asks for the code and resends the request.
+  - **Fraud check:** the Phase 4 decision already applies on the member-money paths
+    (`assertWithdrawalsNotLocked(…, 'admin')`).
+  - **Kill switch:** `ADMIN_STEPUP_REQUIRED=false` (payment-service).
+  - **Checks:** user-service `check-admin-step-up.ts`, payment-service `check-admin-step-up.ts`,
+    admin `AdminCodePrompt.test.tsx`.
+  - **user-service money actions (2026-11-22).** Both are API-only (no screen), and both need
+    the same code: `requireAdminStepUp` in user-service calls `stepUp` directly.
+    - `adjust-balance`:
+      - needs a reason of at least 10 characters (`ADMIN_MONEY_REASON_MIN`) and a non-zero amount;
+      - activation-balance adjustments are recorded too (`ADMIN_ADJUSTMENT`,
+        `metadata.balance: activation`, pending → completed/failed; refused if payment-service
+        cannot record them);
+      - an activation debit is one guarded write, so two at once never take it below zero.
+    - `cancel-activation-transfer` turns activation money back into withdrawable balance:
+      - payment-service first claims the cited transfer in ONE conditional write
+        (`/internal/transactions/:id/claim-activation-reversal`). It must be this member's
+        `activation_transfer_in`, completed, never reversed, and at least the amount. A refusal
+        answers 409 `NOT_REVERSIBLE` with the reason.
+      - The balance then moves under the ledger reference `activation-reversal:<transfer>`, so
+        the same transfer can never move money twice.
+      - A failed move releases the claim (`release-activation-reversal`).
+      - Before this, nothing about the cited transfer was checked: one old transfer id could
+        unlock any amount, again and again.
+    - Checks: user-service `check-admin-balance-guard.ts`, payment-service
+      `check-activation-reversal.ts`.
 
 ### Inter-Service Communication
 Services communicate via HTTP REST APIs through the gateway. Service URLs are configured in docker-compose environment variables (e.g., `USER_SERVICE_URL: http://user-service:3001`).
@@ -397,9 +476,757 @@ push), so a hijacker cannot silence it.
   stays `pending_admin_approval` and can be approved once the lock ends.
 - Not locked: admin direct payouts (`/withdrawals/admin/direct`,
   `/payouts/initiate`), which pay out of SBC's provider balance, not a
-  member's. MoMo number changes do not lock (not part of Rufus's rule).
+  member's.
+- **MoMo number changes lock too (Security plan Phase 0, Rufus 2026-11-19).**
+  `PUT /users/me` no longer changes `momoNumber`/`momoOperator`: unchanged
+  details pass (any format), anything else answers 409
+  `MOMO_CHANGE_NEEDS_CODE`. The change goes through
+  `POST /users/me/momo/change {momoNumber, momoOperator, password, code}`:
+  the account password + a code from the member's **authenticator app** (or
+  a backup code), see "Member authenticator" below. The old e-mailed-code
+  routes (`request-change`/`confirm-change`) answer 410. Replacing a number locks withdrawals
+  (reason `momo_change`) and alerts the account email; a first number needs
+  the code but no lock, and so does adding the operator to a number saved
+  without one (same digits; 1,128 such members on prod 2026-11-23,
+  `momoChangeLocks`, also for support's change). An admin replacing a member's number locks too.
+  `utils/momo.ts`, `src/scripts/check-momo-and-country-lock.ts`. The member
+  app's `MomoChangeSheet` (SBC-WEB-UI) drives it.
+- **The country is not the member's to change** (same plan item): `PUT
+  /users/me` ignores `country`; support or the admin edit changes it.
+- **The crypto wallet locks too (same plan item).** `PUT /users/crypto/wallet`
+  only accepts the wallet already saved (409 `CRYPTO_CHANGE_NEEDS_CODE`
+  otherwise, a first wallet included). Setting or changing it:
+  `POST /users/crypto/wallet/change {cryptoWalletCurrency, cryptoWalletAddress,
+  password, code}` (authenticator code, like the MoMo change; old routes 410).
+  Replacing a wallet locks
+  withdrawals (reason `crypto_change`) and alerts the account email. Addresses
+  are checked against the network's format (`utils/crypto-wallet.ts`): a TRON
+  address on USDTBSC is refused before any code. payment-service's
+  `processCryptoWithdrawalPayout` pays only the address recorded on the
+  transaction at request time (`metadata.cryptoAddress`), and fails the
+  withdrawal if the wallet changed since. Checks:
+  `user-service/src/scripts/check-crypto-wallet-lock.ts`,
+  `payment-service/src/scripts/check-crypto-payout-wallet.ts`.
 - There is no admin "lift lock" action: to lift one, unset
   `withdrawalsLockedUntil` on the user document.
+- **Payout seal: a destination changed outside the app freezes the money (2026-11-22, Sterling).**
+  Someone with database access could rewrite `momoNumber` or the crypto wallet directly, skipping
+  the authenticator code and the lock.
+  - **The seal:** `users.payoutSeal` is an HMAC (`PAYOUT_SEAL_KEY`, only in user-service `.env`,
+    never rotate) of the member id + MoMo number/operator + crypto wallet/network, plus their last
+    digits.
+  - **Writes through the code reseal by themselves:** `utils/payout-seal.ts` is a plugin on the User
+    model that hooks every save/update touching those fields, whatever the path (member flows,
+    admin, support, scripts). A doc whose seal is already broken is not resealed by a later write.
+  - **Where a broken seal is caught:** in `GET /users/internal/:id/withdrawal-lock` (so before every
+    withdrawal and admin approval), and by a nightly sweep at 03:50 Douala.
+  - **What happens** (`services/payout-seal.service.ts`, `PAYOUT_SEAL_MODE=enforce`, the default;
+    `log` = case only):
+    - the money is frozen (`frozen.by = 'payout_seal'`), lifted only by support's approved unfreeze;
+    - a critical `abnormal_behavior` case goes to the Fraude queue with the evidence: the sealed vs
+      current last digits, and the numbers this member really withdrew to (payment-service
+      `POST /api/internal/withdrawal-destinations`, last 9 digits only).
+  - **Bootstrap:** `dist/scripts/payout-seal-bootstrap.js` (dry run, `--apply [--cases]`) seals
+    everyone. It lists members whose current number never served their withdrawals, as warning
+    cases without alert. Then set `PAYOUT_SEAL_SINCE` (the bootstrap date), after which a missing
+    seal counts as a tamper too.
+  - Check: `user-service/src/scripts/check-payout-seal.ts`.
+
+### Withdrawal reservations, wallet ledger, webhook rules (support phase 2, 2026-11)
+
+- **Reservation:** a withdrawal holds its gross amount from the request (`users.reservedBalance`,
+  USD: `reservedUsdBalance`, rows in user-service `balancereservations`). Available money =
+  `balance - debt - reservedBalance`. Every debit except a withdrawal's own settlement is
+  refused beyond it (spend, transfer, conversion, admin adjust, internal withdrawal). Success
+  converts (balance and reserved drop once, ledger ref `withdrawal:<txId>`); a confirmed
+  failure, rejection, cancellation or approval expiry releases. Nothing releases on a timeout.
+- **Ledger:** every balance change is a `walletmovements` row (unique `{reference, direction}`).
+  Opening balances: `user-service/src/scripts/snapshot-opening-balances.ts` (dry run, `--apply`).
+- **Status changes** go through `payment-service/src/services/withdrawal-lifecycle.ts`
+  (one conditional write; money moves only for the call that made the transition).
+- **MoneyFusion payout webhooks are hints.** A "completed" applies only with concordant
+  amount + number (`MONEYFUSION_PAYOUT_STRICT_MATCH=true`, the default; `false` = the tokenPay
+  match is enough, as before). A "cancelled" never fails a withdrawal: it opens a review case
+  and the money stays reserved. So **the old webhook-simulation pattern (rule 7 above) no
+  longer works for MoneyFusion**: use Mark Completed / Mark Failed or the support
+  `regularize` route. A provider-confirmed success still completes a FAILED withdrawal (debit
+  once, divergence case). A real payout webhook (prod, 2026-11-21) is
+  `{event, tokenPay, montant: <our gross>, numeroRetrait: "6XXXXXXXX", moyen, webhook_url,
+  createdAt}`: lowercase `montant`, number in `numeroRetrait`. Until 2026-11-22 the number
+  was not read, so strict mode would have sent every real MoneyFusion payout to review.
+- **MoneyFusion payin webhooks are hints too:** the status answer decides, and a
+  "paid" applies only if `Montant + frais` ≥ the amount sent (`metadata.mfPayinAmount`,
+  1 F tolerance) and its session matches; otherwise review + case. **Checked on prod
+  2026-11-22:** the status answer's `Montant` is net of MoneyFusion's 3% fee (2,150 F →
+  `Montant: 2085.5, frais: 64.5`), so `moneyFusionPayinGross` adds `frais` back
+  (`Montant` alone would have sent every real payin to review). `paidAmount` stays the
+  net `Montant`. Sandbox payins skip this check. Test payloads must use these real
+  shapes (`check-support-money.ts`).
+- **Deploy order:** user-service first (wallet routes `/api/users/internal/wallet/*`), then
+  payment-service **immediately after, back to back**. Against an older user-service,
+  payment-service refuses withdrawals with a 503 ("mise à jour en cours") — nothing is paid
+  without a reservation. The other mix is the dangerous one: a new user-service guards every
+  debit (`balance - debt - reserved`), and the OLD payment-service's FeexPay webhook handler
+  marks a payout FAILED when its debit is refused — a paid payout recorded as failed. Keep
+  the window between the two deploys as short as possible; `WITHDRAWALS_ENABLED=false` stops
+  new payouts but not the webhooks of payouts already sent, so it does not close this window.
+- **Required:** `NOWPAYMENTS_IPN_SECRET` in payment-service `.env` (every NOWPayments
+  webhook without a valid HMAC is refused with 401, and crypto payins only complete through
+  them). `SUPPORT_SERVICE_URL` in both services (cases are only logged without it).
+- **Prod MongoDB must be ≥ 5.0** for the partial unique indexes
+  (`paymentintents.uniq_gateway_ref_since_20261118`, `transactions.uniq_user_idempotency_key`,
+  `walletconversions.one_open_conversion_per_user`); check with `db.version()` before deploying.
+- Kill switches: `LEDGER_CHECK_DISABLED`, `FINANCE_RECONCILIATION_DISABLED`.
+- Assertions: `user-service/src/scripts/check-wallet-reservations.ts`,
+  `payment-service/src/scripts/check-support-money.ts` (test DBs only).
+
+### Payment conversion (Security plan Phase 10, part 1, 2026-11-20)
+
+- **Fewer empty payments** (`createPaymentIntent`): a second tap for the same
+  payment (same member, amount, currency, type and metadata: `metadata.funnelKey`)
+  reuses the open one (PENDING_USER_INPUT, no gateway, < 30 min); at most 5 new
+  payments per member per 10 min (429). Admin manual intents pass
+  `{ reuseAndLimit: false }`.
+- **`submitPaymentDetails` refuses SUCCEEDED/CONFIRMED/PROCESSING/PARTIALLY_PAID**
+  (409): the public submit route used to re-initiate any status, a paid one included.
+- **Funnel stamps:** `metadata.pageOpenedAt`/`pageOpens` (payment page render),
+  `metadata.creditedAt` (creating service answered 2xx to a paid callback).
+- **Reconciler:** every 5 min, each waiting payment re-checked every 15 min
+  (`PAYIN_RECONCILE_EVERY_MIN`); after 72 h (`PAYIN_EXPIRE_AFTER_HOURS`) a payment
+  whose provider answered at least once becomes EXPIRED with failure
+  `member/no_final_answer_72h`. Never-answered ones keep being checked until 7
+  days. A late provider success still credits it (handlers skip only
+  SUCCEEDED/FAILED).
+- **Admin "Paiements" (`/paiements`, module payments):** `GET
+  /api/payments/admin/conversion/summary?from&to` (funnel, provider, country,
+  product, country×provider, daily, failure groups, top codes, stuck > 24 h,
+  median time to pay; computed from paymentintents with the `{createdAt}` index,
+  cached 10 min) and `/conversion/failures` (cursor list, `format=csv`).
+- The payment page's polling read `result.data`, which the status route never
+  sends, so it never saw a final status; fixed (`public/js/payment.js`).
+- **Part 2 (2026-11-20):**
+  - **French reason + next step for the member** (`utils/member-failure-text.ts`,
+    by `failure.code`, else by group; the provider's own text is never shown).
+    The payment page shows it for FAILED/EXPIRED/CANCELED and when an ERROR is
+    reset for retry; the submit route answers `{message, reason, nextStep}` with
+    the error's own status code (a paid payment now gets 409, not 500).
+  - **MoMo number check** (`utils/payin-number.ts`, FeexPay countries only: BJ
+    `01`+8 digits or old 8, TG 8 digits 7x/9x, CG 9 digits starting 0).
+    `PAYIN_NUMBER_CHECK=log` (default) only records `metadata.numberCheck`;
+    `enforce` refuses with 400 before the provider and leaves the payment open,
+    so the member corrects the number on the same payment; `off`. Switch to
+    enforce only after checking the logged misses against real successes.
+  - **Team alerts** (`jobs/payment-alerts.job.ts`, every 5 min, collection
+    `paymentalerts`): provider success rate in the last hour below half its
+    7-day rate; "SBC code" failures spike (bad deploy); "provider API" spike per
+    provider (outage); per-country spike; payments created 2–24 h ago still
+    waiting above `PAYMENT_ALERT_STUCK` (100) per provider. One open alert per
+    key, closes by itself. E-mailed once to `PAYMENT_ALERT_EMAILS` (empty = no
+    e-mail); shown on the admin page (`GET /conversion/alerts`). Tunables:
+    `PAYMENT_ALERT_MIN_ATTEMPTS`, `_SPIKE_MIN`, `_SPIKE_FACTOR`,
+    `PAYMENT_ALERTS_ENABLED=false` to stop it.
+  - **Abandoned payments are archived, never deleted** (Sterling;
+    `jobs/payin-archive.job.ts`): PENDING_USER_INPUT with no provider, older than
+    7 days, are copied whole to `paymentintents_archive` (same `_id`) then removed
+    from `paymentintents`; still counted in the funnel (`$unionWith`, Mongo ≥ 4.4,
+    server has 7.0). Off unless `PAYIN_ARCHIVE_ENABLED=true` (daily 04:10
+    Douala); dry run first: `scripts/archive-abandoned-payins.ts`. An archived
+    payment's link shows "Paiement expiré".
+  - Dashboard: members above 20 attempts in a day (for Phase 4).
+  - **« Contacter le support »** on a failed/expired/cancelled/archived payment
+    page opens `<SUPPORT_HELP_URL>/demandes/nouvelle?paiement=<sessionId>` (member
+    app « Aide », the form pre-fills the reference). Hidden while
+    `SUPPORT_HELP_URL` is empty: set it when SBC Support goes live. The support
+    desk's member page shows each payment's recorded failure (support branches).
+  - A retry on the same payment moves the previous `failure` to `failureHistory`
+    (kept), so each attempt keeps its own reason (#432).
+- **Web/app split (2026-11-23):** user-service keeps the member's `X-SBC-Client` for the request
+  (`utils/request-client.ts`, AsyncLocalStorage) and its payment client adds
+  `metadata.clientSource` (`web`/`app`/`api`) to every intent it creates (packs, products, extra
+  numbers). payment-service stores it (`unknown` when the creating service sends none: ads, events,
+  tombola, relance, older intents), leaves it out of the "same payment" key, and the summary has
+  `bySource`. Reporting only.
+- Not done (plan items): offering another provider (each country has ONE
+  provider today, BF aside; needs Rufus's call and other provider accounts),
+  the source on intents created by the other services, DR Congo and NOWPayments
+  routes (provider investigations), support case on paid-not-credited (support
+  service not merged).
+- Checks: `payment-service/src/scripts/check-payment-conversion.ts`,
+  `check-payment-conversion-2.ts`.
+
+### Signals: country, device, activity (Security plan Phase 1, 2026-11-20)
+
+- **nginx (preprod done 2026-11-20, prod not yet):** `nginx/sbc-cloudflare.conf`
+  (http level, `$sbc_from_cloudflare` from Cloudflare's IP list) + in the SBC 443
+  blocks `if ($sbc_from_cloudflare = 0) { return 403; }`: the origin IP is
+  public through the other sites on the server. `/api/` gets
+  `X-SBC-Geo $http_cf_ipcountry` (overwrites the client's) and `X-SBC-ASN
+  $http_x_cf_asn` (only meaningful once a Cloudflare transform rule sets
+  `X-CF-ASN` = `ip.src.asnum`; the gateway now overwrites it from the free IP files, below). Keep the range list in step with
+  https://www.cloudflare.com/ips (the vhost was missing 173.245.48.0/20).
+- **Gateway** `activity-signals.middleware.ts` (off unless
+  `ACTIVITY_SIGNALS_ENABLED=true`): counts each authenticated request in memory
+  per member/Douala day/country (sources web/app/api from `X-SBC-Client`,
+  device `X-SBC-Device`, /24 range, ASN), no DB or await on the request,
+  flushes every 30 s / 500 keys to `POST /users/internal/activity/batch`; a
+  failed flush is dropped. No Redis needed: counts are `$inc`-merged.
+- **user-service** `activity-signals.service.ts`: stores only for members whose
+  `consents.privacy.version` ≥ `SIGNALS_POLICY_VERSION` (default `2026-12`, the
+  policy still to be published, so nothing is stored yet); `user_geo_days`
+  (one doc per member/day/country, lists capped at 5, TTL 180 days);
+  `users.lastActiveAt`, `lastLoginAt` (sign-ins recorded in `verifyOtp`),
+  `geo.lastCountry`, nightly `geo.usualCountry`/`usualShare` (≥ 15 distinct active days in
+  30, 03:30 Douala). In the data export; erased on account deletion.
+- **Web app:** `utils/deviceSignals.ts` wraps `fetch` for same-origin `/api/`
+  calls only (a cross-origin custom header would trigger a CORS preflight).
+- **Switched on (2026-11-23, text accepted by Rufus):** policy version `2026-12` is published
+  (`/confidentialite` sections 12–14: signals, session recordings + remote help, e-mail checks;
+  `docs/security-plan/privacy-signals-draft.md`). **Every member** (not only Benin) is asked to
+  accept it in the consent window; `POST /users/me/consents` needs `privacy: true` from everyone and
+  `dataTransfer: true` from Benin members only (`isBeninCountry`). Signals start for a member once
+  they accept. Preprod gateway: `ACTIVITY_SIGNALS_ENABLED=true`; prod: not yet.
+- **Sign-in attempts (2026-11-22, plan item 3):** `signin_attempts` (TTL 180 days,
+  `services/signin-attempts.service.ts`).
+  - **What is recorded:** every `POST /users/login` with its outcome (`code_sent`,
+    `unknown_account`, `wrong_password`, `blocked`, `invalid`, `error`), and the `verify-otp`
+    that follows within 30 min (`signed_in` / `wrong_code`). Sign-up codes are left out:
+    `signup_attempts` has them.
+  - **How it is stored:** buffered and written after the answer. The typed email/number is kept
+    masked plus an HMAC; country from Cloudflare, source from `X-SBC-Client`.
+  - **On the boards:** rolled up into `activity_days.signins` and shown on both boards
+    (« Connexions réussies », refusals by reason).
+  - **Fraud engine:** a member's 10th wrong password within an hour sends `signin_failures` to
+    risk-service once (rule `password_guessing`, 15 points, 7 days).
+  - Check: `src/scripts/check-signin-attempts.ts`.
+- **Country and network from free IP files (2026-11-22, instead of GeoLite2: no keyed services).**
+  - **Data:** sapics/ip-location-db's own datasets `user-country` + `origin-asn` (public domain,
+    daily). `scripts/security-plan/update-ip-geo.sh` downloads them nightly into `IPGEO_DIR`
+    (checksums and a size floor checked; nothing replaced on any failure, previous kept as `.prev`).
+  - **Gateway** `services/ip-geo.ts` + `ip-geo.middleware.ts`:
+    - Sorted ranges in typed arrays (about 35 MB), a lookup under a microsecond. Reloaded when the
+      files change (checked every 10 min); a truncated or missing file keeps the previous tables.
+    - It always sets `X-SBC-ASN` from its own lookup. nginx's copy of `X-CF-ASN` could be sent by
+      any client: no Cloudflare transform rule sets it.
+    - It fills `X-SBC-Geo` only when Cloudflare gave none or `XX` (marked `X-SBC-Geo-Source: ipdb`).
+    - Off while `IPGEO_DIR` is unset or empty. `/health` shows `ipGeo`.
+  - **Fraud engine:** the sign-up event carries the network (with the same consent gate as the
+    other signals); a hosting/VPN network at sign-up adds `datacenter_network` (15, 7 days).
+  - Check: `gateway-service/src/scripts/check-ip-geo.ts`.
+- Not done: mobile-app install ID.
+- Checks: `gateway-service/src/scripts/check-activity-signals.ts`,
+  `user-service/src/scripts/check-activity-signals.ts`.
+
+### Browser-only access: signed requests (Security plan Phase 9, part 1, 2026-11-21)
+
+Design and outcomes: `docs/security-plan/phase9-browser-only.md`. **Log-only**: nothing is refused.
+- **Web app** (`SBC-WEB-UI/src/utils/requestSigning.ts`):
+  - At sign-in it makes an ECDSA P-256 key pair; the private key is non-extractable, in IndexedDB.
+  - The public key is sent as `devicePublicKey` with `verify-otp`.
+  - Each same-origin `/api` call is signed (`X-SBC-Signature`) in the device-signals `fetch` wrapper.
+  - Signing has a 300 ms budget and never blocks a request.
+- **user-service:**
+  - `session_keys` maps the token's SHA-256 to its public key; rows expire with the token, and
+    logout revokes.
+  - `POST /users/me/session-key` binds a key once for tokens issued before this release (`late`).
+  - Internal routes `GET /users/internal/session-keys/:tokenHash` and
+    `POST /users/internal/browser-checks/batch` (counts into `browser_check_days`).
+- **Gateway** `browser-checks.middleware.ts` (`BROWSER_CHECKS=off|log`, default off):
+  - It checks after `next()`, so members see no delay.
+  - Outcomes: valid / missing / stale / replay / bad_sig / no_key …, plus Origin,
+    Sec-Fetch-Site and tool user-agents.
+  - Counts are flushed every minute. Webhooks, SSO, partners and the support desk are exempt.
+- Report: `user-service/dist/scripts/report-browser-checks.js --days 14`.
+- Checks: `gateway-service/src/scripts/check-browser-checks.ts`,
+  `user-service/src/scripts/check-session-keys.ts`, UI `requestSigning.test.ts`.
+- **Part 2 (2026-11-22), still log-only:**
+  - **Body check:** the signed body hash is compared with the bytes received (`body`: match /
+    mismatch / unsigned / too_large / unknown). `watchBody` hashes the stream as the proxy reads
+    it: it attaches to the first `data` consumer, never buffers.
+  - **Automation feed:** members seen with a bad signature, replay, changed body or tool
+    user-agent go to risk-service as `automation_seen` every minute (gateway `RISK_SERVICE_URL`),
+    giving the live rule `automation` (20 points, 7 days).
+  - Check: `gateway-service/src/scripts/check-browser-body.ts` (real HTTP through
+    express-http-proxy, both modes).
+- **Part 3 (2026-11-22): anti-robot check, ALTCHA instead of Turnstile** (no keyed services).
+  - **Gateway** `robot-check.middleware.ts` (`ROBOT_CHECK=off|log|enforce` + `ALTCHA_HMAC_KEY`):
+    - `GET /api/altcha/challenge` hands out signed proof-of-work challenges (204 while off).
+    - The answer (`X-SBC-Altcha`) is checked on sign-in, sign-up, password reset, contact and
+      payout changes, authenticator setup, withdrawal initiate, desk login and the public
+      support form: one HMAC, used once.
+    - `log` counts into user-service `robot_check_days` (report:
+      `dist/scripts/report-robot-checks.js`); `enforce` answers 403 `ROBOT_CHECK_FAILED`.
+      **Run it in `log`**: Phase 9 stays log-only (decided 2026-11-22). Exception (2026-11-23):
+      `ROBOT_CHECK_ENFORCE=login,signup` refuses those two actions under `log`, since sign-up no
+      longer sends a code (see "Email verified after payment").
+    - A member's forged or replayed answer feeds `automation_seen` (`robot`).
+  - **Apps:** the web app (`utils/robotCheck.ts`) and the desk (`auth/robotCheck.ts`) solve one
+    answer while the page opens (about 1.4 s on a very slow phone) and send it. Turnstile is
+    gone from support-service, both frontends and the desk CSP.
+  - Check: `gateway-service/src/scripts/check-robot-check.ts`.
+- **Part 4 (2026-11-23): member sessions in HttpOnly cookies** (`SESSION_COOKIES=on` in user-service,
+  default off; details `docs/security-plan/phase9-browser-only.md` « Part 4 »).
+  - The web app sends `X-SBC-Session: cookie`; sign-in answers (`verify-otp`, password-only `login`,
+    code-free `register`) then set `sbc_at` (15-min member JWT + `sid`, HttpOnly, Path=/), `sbc_rt`
+    (rotating refresh, Path=/api/users/session) and `sbc_csrf` (readable), and answer
+    `session: 'cookie'` with no token. Clients that don't ask keep getting a token.
+  - `member_sessions` (`services/member-session.service.ts`): life = `JWT_EXPIRATION`; refresh
+    `POST /users/session/refresh` rotates; the replaced token is accepted 60 s (two tabs), later =
+    reuse → session revoked. The browser key is stored on the session and bound to every new access
+    token. `POST /users/session/adopt` moves an old localStorage token to cookies once.
+    `POST /users/session/logout` works with an expired access cookie.
+  - **Gateway** `cookie-session.middleware.ts` runs FIRST: no Authorization + `sbc_at` → injects
+    `Authorization: Bearer <cookie>` (services unchanged); cookie mutations need `X-CSRF-Token` =
+    `sbc_csrf` + own Origin (403 `CSRF_FAILED`; sign-in steps exempt). `WEB_BEARER=refuse` (later)
+    refuses our web app's member Bearer; the 10-min log line `webBearer=` says when.
+  - chat-service's socket reads `sbc_at` from the handshake cookie (own Origin only).
+  - **Admin:** robot check on `POST /users/admin/login` (`admin_login`) and signed requests (key bound at
+    `/login/totp` and `/login/enroll/confirm`), log-only. Admin cookie not done (cross-origin API).
+  - Checks: user-service `check-member-sessions.ts`, gateway `check-cookie-session.ts`, admin
+    `lib/signAxios.test.ts`.
+
+### Daily activity board (Security plan Phase 11, 2026-11-21)
+
+Admin « Activité » (`/`, the admin now opens on it; the old overview is
+`/dashboard`, « Vue d’ensemble ») and the support desk home panel show the same
+figures per country, for today / 7 / 30 days, web or app: members connected,
+sign-ups started / completed / failed (with the reason) / in progress,
+activations, unfinished payments. Each admin number opens the list behind it.
+- **Sign-up attempts** (user-service `signup_attempts`, TTL 180 days,
+  `services/signup-attempts.service.ts`): every `POST /users/register` is one
+  attempt with one outcome, written after the answer (1 s buffer). Country =
+  declared (form) else Cloudflare's else `XX`; source from `X-SBC-Client` (the web
+  app sends `app` when installed on the home screen). Email/phone stored masked
+  only. Reasons (`SIGNUP_REASONS`, groups as payments): already used, sponsor code,
+  invalid phone/email/form → member; `server_error` → SBC code. `verify-otp`
+  completes it (and counts wrong codes). After 24 h a never-verified attempt is
+  closed from notification-service's delivery records (`POST
+  /notifications/internal/otp-delivery`, never the code): no channel sent the code
+  → `code_not_received` (provider), else `wrong_code` / `never_verified`. A late
+  verification still turns it completed. So started = completed + failed + in
+  progress, per day and country.
+- **Rollup** (`jobs/activity-rollup.job.ts` → `activity_days`, one doc per Douala
+  day × country; `ACTIVITY_ROLLUP_DISABLED=true` stops it): every minute today's
+  sign-ups + connected; every 5 min activations (first CLASSIQUE/CIBLE
+  subscription, by its `_id` time) and unfinished payments (payment-service `GET
+  /api/internal/activity/payments`, failure groups + waiting + never sent);
+  00:15 Douala yesterday in full. The dashboards only read `activity_days`
+  (`GET /users/admin/activity`, gateway module `dashboard`; support reads
+  `/users/internal/activity/board`), cached 30 s.
+- **Connected members** come from the Phase 1 signals, so they stay at 0 until
+  that collection is switched on (policy 2026-12). Live: Redis HyperLogLog fed by
+  the activity ingest (`activity-hll.service.ts`, needs `REDIS_URL`; without it,
+  or with empty keys, the exact count is used). Exact: from `user_geo_days`, each
+  member once, in the country of most of their requests that day, so country rows
+  add up to the total.
+- **Support:** permission `activity.read` (every role but verifier); an agent's
+  `countries` (Administration → Agents → « Pays suivis ») limits the panel.
+- Not done: session replay link on attempts (field `replayUrl`; the recording exists now, but a
+  sign-up attempt is written before the app knows its session; search the member's sessions from
+  the desk member page instead), anti-robot reason (sign-ups refused by the robot check in enforce mode never reach user-service; `robot_check_days` has them), payments
+  split web/app (no signal on payment requests).
+- Checks: `user-service/src/scripts/check-activity-dashboard.ts` (local Mongo +
+  Redis), support `src/tests/activity.test.ts`.
+
+### Second ledger: Blnk (Security plan Phase 2, 2026-11-21)
+
+Design, inventory and rollout: `docs/security-plan/phase2-ledger.md`. Blnk runs on the
+**secondary server** (`ubuntu@169.58.159.177`, `/opt/blnk-preprod`, PostgreSQL 19 there),
+behind nginx `preprod-blnk.sniperbusinesscenter.com`, which only lets in the main server's IP
+(`blnk.` is kept for prod). The ledger is created once under a claim in `blnk_state`.
+Preprod worker: pm2 `blnk-sync-preprod`.
+- Blnk 0.15.9 (`ghcr.io/blnkfinance/blnk`), local stack `infra/blnk/docker-compose.local.yml`
+  on 127.0.0.1:5101. **`"server": {"secure": true}` is required**, or Blnk ignores the key.
+- user-service: `services/blnk/` (client, sync), models `blnk_balances`, `blnk_syncs`,
+  `blnk_state`; worker `workers/blnk-sync.worker.ts` (own pm2 process); internal
+  `GET /users/internal/:id/ledger-check?currency=` (A, B, C). The walletmovements journal is
+  B and the source posted to Blnk (`mv:<reference>:<direction>`, replay-proof).
+- payment-service `assertLedgerAgrees` inside `assertWithdrawalsNotLocked`:
+  `LEDGER_TRIPLE_CHECK=off|log|enforce` (default off).
+- **All six balances (2026-11-23):** `walletmovements.currency` names the balance: `XAF`, `USD`,
+  `ACTIVATION`, `ADVERTISING`, `EVENT_ORGANIZER`, `SBC_LIVE` (`WALLET_FIELDS`). Every write of the
+  four extra balances goes through `walletLedger.applyInc` (user.repository): sponsor activations
+  and their undo, P2P activation transfers (`act:<ref>:out` / `:in`), admin adjust, leaderboard
+  bonus, advertising credits (`adv:advertising-credit:<ref>`, now replay-proof), event-organiser
+  movements (`evt:<ref>`; the `eventorganizerledgers` row stays the claim), SBC Live
+  (`live:<ref>`, payment-service sends `sbc-live-split:<session>` / `sbc-live-refund:<id>`).
+  A write moving two balances (main ↔ activation/advertising/event) passes the second as a `leg`:
+  one atomic update, one row each; the extra balances' references carry a prefix (`act:`, `adv:`,
+  `evt:`, `live:`) so the two rows never look like a movement and its undo. A journalled balance
+  passed as `extraInc` throws. Activation debits are now guarded (never below zero).
+  - Each is its own Blnk balance (Blnk currency XAF; the event-organiser one may go below zero
+    there too). `GET /users/internal/:id/ledger-check?currency=ACTIVATION|ADVERTISING|EVENT_ORGANIZER|SBC_LIVE`;
+    the nightly check, the shadow comparison and the support card cover all six.
+  - **Rollout:** deploy, then `snapshot-opening-balances.js --balances=ACTIVATION,ADVERTISING,EVENT_ORGANIZER,SBC_LIVE`
+    (dry run, then `--apply`), then `blnk-post-openings.js --balances=…` (dry run, `--apply`).
+    Until a balance's snapshot starts, the sync records its movements `skipped_in_opening`
+    (they will be inside the opening); while it runs, the sync waits (`opening_snapshot_running`,
+    `blnk_state.openingSnapshot:<balance>`).
+  - payment-service's withdrawal pre-check still asks XAF and USD only (the withdrawable money).
+- Checks: `user-service/src/scripts/check-blnk-ledger.ts` (needs local Blnk),
+  `check-ledger-other-balances.ts` (Blnk optional), `payment-service/src/scripts/check-ledger-triple-check.ts`.
+
+### Dormant accounts (Security plan Phase 7, part 1, 2026-11-21)
+
+Design, limits, deploy: `docs/security-plan/phase7-dormant-accounts.md`. Admin « Comptes dormants »
+(`/comptes-dormants`, module finance).
+- **Nightly pass:** user-service `services/dormancy.service.ts` + `jobs/dormancy.job.ts` (03:45 Douala; at start if
+  the snapshot is missing; `DORMANCY_JOB_DISABLED=true` stops it).
+  - **Who gets a status:** every account holding at least `DORMANCY_MIN_XAF` (500 F, all six balances converted;
+    smaller ones count only in the member total, `belowMin` in the snapshot) gets `dormancy.status`
+    (active < 90 j, inactive, dormant ≥ 180, long_dormant ≥ 365; `DORMANCY_*_DAYS`) and `dormancy.heldXaf`
+    (USD at `DORMANCY_XAF_PER_USD`, 660). The same pass sets the flags and writes one `dormancy_snapshots` doc.
+    The page reads only snapshots for its numbers.
+  - **Flags:** commissions without sign-in; authenticator; fraud (frozen or risk-service `require_code`/`hold`
+    via `POST /api/risk/internal/members/flags`, needs `RISK_SERVICE_URL`).
+- **Last sign of life:** `dormancy.lastSignInAt` is written on every member sign-in (`verify-otp` →
+  `noteSignIn`). Before this release only the stored token's issue time (cleared by logout) and `ipLastUpdated`
+  (set at sign-up, **never at member sign-in**) exist, so the figures are weak until 30 days of sign-ins.
+- **Coming back:** `DORMANCY_REACTIVATION_HOLD=off|log|on`, default **log** (recorded in `dormancy_returns`,
+  nothing held).
+  - With `on`, the first sign-in of a dormant/long_dormant account sets `dormancy.holdUntil` (+72 h).
+  - `withdrawalLockStatus` returns `dormant_reactivation`; it is kept apart from the timed lock, so a contact
+    change can't shorten it.
+  - A new country, new device or recent contact change opens a `dormant_reactivation` case.
+  - A contact change during the hold opens one too.
+- **Actions:** « Vérifié » (note); « Geler… » files a `dormant_review` case in support's « Fraude » queue (the
+  admin never freezes). CSV export is built in the background into GridFS `dormancy_exports`, deleted after 24 h.
+- **Réactivation campaign (part 2, 2026-11-23):** « Message de réactivation » on the same page: email + push to
+  the filtered list, **once per member per 30 days** (`dormancy_contacts`, claimed by one conditional upsert, so
+  the database refuses a second claim). Only the **approved** text is sent (super admin edits + approves;
+  `{{nom}}` only, no link; the email adds one « Ouvrir SBC » button, the "never asks for codes" line and the
+  unsubscribe link). Left out: deleted/blocked, frozen, fraud flag, contacted < 30 days, unreachable, came back.
+  user-service `services/dormancy-campaign.service.ts` (outbox `dormancy_campaign_targets`, sender every minute)
+  → notification-service `POST /notifications/internal/reactivation/send` (daytime only, relance's mail
+  budget and daily total, never Cloudflare, suppression list incl. unsubscribes; push = announcements; one
+  delivery per member per campaign). Sending needs finance write + the admin's code. **`REACTIVATION_SEND_MODE=live`
+  is required to send to everyone; otherwise only `REACTIVATION_TEST_RECIPIENTS`** (preprod stays so: it holds
+  real members' addresses). A return within 30 days is counted; the return hold still applies.
+  Check: `src/scripts/check-dormancy-campaign.ts`; notification `src/tests/reactivation.test.ts`.
+- **Not done:** Rufus's approval of the réactivation wording. The four other balances are in the ledger and Blnk
+  since 2026-11-23 (see "Second ledger").
+- Checks: `user-service/src/scripts/check-dormancy.ts`, `check-dormancy-scale.ts`, admin `DormantAccountsPage.test.tsx`.
+
+### Fraud engine: risk-service (Security plan Phase 4, part 1, 2026-11-21)
+
+Design, look-back figures, deploy: `docs/security-plan/phase4-risk.md`. pm2 `risk-service` on 3013 and
+`risk-preprod` on 6013 (databases `sbc_risk`, `sbc_risk_preprod`). Internal only: no gateway route.
+- **Links:** phone numbers (payout, profile MoMo, paying number: one identifier whatever the role)
+  and devices. Numbers compare on their last 9 digits. More than 50 accounts on one identifier = a
+  hub, which links nothing. Stored as an HMAC (`RISK_HASH_KEY`, never rotate) plus a 3-digit tail.
+- **Rules:**
+  - shared payout number in a referral tree: 40;
+  - self-referral in a linked group: 50;
+  - multi-account: 20–40;
+  - quick withdrawal: 10.
+  - inactive recruits (2026-11-22): 25. A sponsor whose level-1 recruits were activated (first
+    CLASSIQUE/CIBLE) and never signed in again after the day of activation: at least 5 such
+    recruits, and at least 70 % of those activated 30 days ago or more. Only activations since
+    2026-11-21 count, when member sign-ins started being recorded (`lastLoginAt`,
+    `dormancy.lastSignInAt`), so it can fire from late December 2026 at the earliest. It files a
+    `multi_account` case.
+  - Score 40 = `require_code`, 70 = `hold`.
+- **Look-back:** `dist/scripts/lookback.js` (dry run; `--apply`). It only reads the source
+  databases. Its cases are sent to support with `alert: false` (new support intake option: filed
+  without notifying anyone).
+- **payment-service:** `RISK_MODE=off|silent|enforce` + `RISK_SERVICE_URL`. The engine is asked
+  inside `assertWithdrawalsNotLocked`, so on every path that takes a member's money out.
+  - **silent:** 100 ms budget; logs, never refuses.
+  - **enforce (decided 2026-11-22):** a member marked `hold` cannot take money out (member and
+    admin paths alike, 403 with a support message). `require_code` passes, because the app code
+    is already asked.
+  - **No answer within `RISK_ENFORCE_TIMEOUT_MS` (1500):** refused (503), never paid blind,
+    unless `RISK_FAIL_OPEN=true`.
+  - **Each refusal** files a critical `abnormal_behavior` case (`risk:withdrawal_held:<user>:<day>`)
+    in support's Fraude queue.
+  - **Release:** support « Risque » → « Libérer le compte » (`risk.decide` + reauth, a second
+    finance manager approves, approval type `risk_release`). risk-service records it in
+    `riskreleases`; the member is allowed while the score stays ≤ the score at release. A new
+    reason above it holds them again. Ending a release keeps the record (`endedAt`). The other
+    answer is the freeze.
+  - **Prod impact (look-back dry run on prod data, 2026-11-22):** 439 members would be held,
+    244 `require_code`. risk-service is not on prod yet; review those holds before enforcing there.
+- Checks: `risk-service/src/scripts/check-risk.ts`, `payment-service/src/scripts/check-risk-silent.ts`
+  (silent + enforce), support `src/tests/risk-card.test.ts` (release).
+- **Part 2 (2026-11-22): live events.** Still silent.
+  - **Sources:**
+    - user-service `utils/risk-event.ts` sends hints (signup, contact_change,
+      authenticator_change, dormant_reactivated), fire-and-forget 1 s, to
+      `POST /api/risk/internal/events`. It replaces Phase 8's `kyc-hint.ts`: risk-service queues
+      the KYC check from those events. `RISK_EVENTS_DISABLED` (or `KYC_HINTS_DISABLED`) stops it.
+    - payment-service sends `balance_mismatch` from the ledger triple check.
+    - **Withdrawals and paid payments are read by risk-service from the payment database**
+      (`PAYMENT_MONGODB_URI`, read-only watcher). They are never sent.
+  - **Engine:** `riskevents` queue, one batch a second. The identifier index holds every number
+    and device seen. A new link rescores the linked group with the look-back's own `analyse()`
+    on that group's facts.
+  - **Live rules** (points until expiry): contact change → withdrawal ≤ 72 h 30; new device +
+    new country + new number the same day 40; hosting/VPN network 15; sign-up burst under one
+    sponsor (sponsor 30, recruits 20); sign-up from a hosting/VPN network 15; dormant back 15; ledger mismatch 30; automation seen by
+    the gateway (Phase 9) 20; 10 wrong passwords in an hour (Phase 1) 15.
+    **Tor (2026-11-22):** `tor_network` 20 points, 7 days. Cloudflare marks Tor exit nodes with the
+    country `T1`, which the gateway keeps.
+    - **At sign-up:** the event carries `tor`, under the same consent gate as the network number.
+    - **On a protected action** (the robot-check list: sign-in, withdrawal, payout or contact change,
+      authenticator setup): the gateway's always-on `torSignal` adds a `tor` count to the per-minute
+      `automation_seen` feed.
+    - It is its own rule, not `automation`. Checks: risk `check-live.ts`, gateway
+      `check-robot-check.ts`. Score = structural +
+    live (`structuralScore`, `liveReasons`).
+  - **Weekly rebuild:** Sunday 01:00 Douala.
+  - **Support member card « Risque »:** `GET /desk/members/:id/risk` (`risk.read`), needs
+    `RISK_SERVICE_URL` in support-service.
+  - **Off** unless `USERS_MONGODB_URI` and `PAYMENT_MONGODB_URI` are set
+    (`RISK_LIVE_DISABLED=true`).
+  - Checks: `risk-service/src/scripts/check-live.ts`, `user-service/src/scripts/check-risk-events.ts`.
+
+### KYC level 1 (Security plan Phase 8, part 1, 2026-11-21)
+
+Design, points, measures, deploy: `docs/security-plan/phase8-kyc.md`.
+- **kyc-worker** (`kyc-worker/`, Python FastAPI, Docker): runs on the **secondary server** behind nginx
+  `preprod-kyc.sniperbusinesscenter.com` (main server IP only) on 127.0.0.1:5201. Every request is
+  signed: `X-KYC-Timestamp` + `X-KYC-Signature` = HMAC-SHA256(`KYC_SHARED_SECRET`, `ts.body`), ±5 min.
+  Level 1 is local computation (libphonenumber, a disposable-domain list, Gmail dots/+tag, a
+  random-looking test) plus one DNS query per domain, cached in its SQLite. It stores no member data.
+  Tests: `pytest` (CI job `test-kyc-worker`).
+- **user-service** sends a `signup` / `contact_change` event (`utils/risk-event.ts`, Phase 4 part 2;
+  was `kyc-hint.ts`) after `register` and in `alertContactChange`; risk-service queues the check
+  (not for crypto). `KYC_HINTS_DISABLED=true` or `RISK_EVENTS_DISABLED=true` stops it.
+- **Runs entirely on the secondary server since 2026-11-22** (Sterling). kyc-worker (`app/store.py`)
+  holds the queue (fields deleted once checked, `secure_delete`) and the results (signals, reasons,
+  score, band, HMACs only; 12 months) in its SQLite; **kyc-runner** (second container, `python -m
+  app.runner`) checks one batch a second (`KYC_PER_SECOND`, 50), backfill 02:00–05:00 Douala only,
+  and finds mailbox variants. Signed endpoints: `/v1/enqueue`, `/v1/needed`, `/v1/results`,
+  `/v1/status` (and `/v1/level1`).
+- **risk-service** `services/kyc.service.ts` is only a feeder: `kycqueue` is an outbox (no
+  fields) forwarded every second with the members' fields read **read-only** from
+  `USERS_MONGODB_URI`; the nightly sync (02:05 Douala) sends ids + fingerprints, then the fields
+  of the members the secondary needs. The member view reads `/v1/results` (1.5 s); the old main
+  `kycresults` is kept, no longer written, shown (`source: 'archive'`) only while the secondary
+  has nothing. Off unless `KYC_WORKER_URL`, `KYC_SHARED_SECRET` (≥ 32 chars) and
+  `USERS_MONGODB_URI` are set.
+  - Routes: `POST /api/risk/internal/kyc/hint`, `GET /api/risk/internal/kyc/status`, and `kyc` in
+    the member view.
+- The score feeds no decision yet.
+- **Level 2 (2026-11-23): where else the e-mail is used, Holehe 1.61 + Gravatar (open source, no
+  paid service).** Only members the engine flags (score ≥ require_code or hold, a risky
+  authenticator setup, a dormant account back, a contact change while flagged), once per 90 days;
+  risk-service `services/kyc-l2.service.ts` (outbox `kycl2queue`, `kycl2requests`; the address is
+  read at send time, never stored on the main server). On the secondary: `/v1/l2/enqueue|forget`,
+  `l2_queue` (address deleted once looked up), `l2_results` (service names, counts, Gravatar,
+  12 months), container **kyc-l2** (`python -m app.l2_runner`; ≤ 500/day, 60 s apart, 30/h per
+  site). Only Holehe `register` modules run, never porn/medical/osint. `KYC_L2_MODE=off|log`;
+  preprod runs `log` with `KYC_L2_ONLY_EMAILS` (test addresses only, set in risk-service too: other
+  addresses never leave the main server, `skipped_allowlist`) until the 20-controlled-account
+  check (`docs/security-plan/phase8-kyc.md` « Level 2 »). Support « Risque » shows it.
+  `python -m app.l2_runner --selftest` lists which sites still answer.
+- **Level 3: ID document + selfie (2026-11-22, open source, not Smile ID).**
+  - **Asked on:** a fraud-engine hold, a lost authenticator phone, or lost account details (also
+    from a guest request). Not for large withdrawals.
+  - **Who decides:** any support agent, in support « Identités » (`identity.review`).
+  - **Where things live:** images only on the secondary server, encrypted with `KYC_L3_KEY`
+    (never rotate). They are deleted 30 days after the decision; the decision is kept 12 months.
+  - **Hints, never a verdict:** kyc-runner runs OpenCV YuNet + SFace (models in
+    `/opt/kyc-<env>/models`): face match, blur/darkness, the same face or image on another account.
+  - **What approving does:** it proves identity only. Release, authenticator reset and contact
+    change keep their own approvals; the reset request cites the accepted check.
+  - **support-service:** `KYC_WORKER_URL` + `KYC_SHARED_SECRET`.
+  - **Member app (part 2):** `/aide/identite` and, without an account, `/signaler-un-probleme/identite/:id`.
+    A withdrawal held by the fraud engine answers 403 `RISK_HOLD` (payment-service, member paths
+    only), and the app offers the identity check from it.
+  - Details: `docs/security-plan/phase8-kyc.md` « Level 3 ».
+- Checks: `risk-service/src/scripts/check-kyc.ts` (fake secondary; `KYC_REAL_WORKER_URL` for a real one), `check-kyc-l2.ts`, kyc-worker `pytest`.
+
+### Support integration (Security plan Phase 5, 2026-11-21)
+
+Contract: `docs/support/CONTRACT.md` (« Phase 5 » in §3.1, routes in §2.1, permissions §4).
+- **Country teams:** tickets and cases carry `country`; an agent's `countries` filters every
+  list and 404s anything else. Backfill: `support-service/dist/scripts/backfill-country-teams.js`
+  (dry run, `--apply`).
+- **Conflict rule:** an agent linked to their own member account (`memberUserId`, Agents →
+  « Compte membre lié ») can never act on it or its referral tree (user-service
+  `/users/internal/support/related`, levels 1–3 up or down; fails closed).
+- **super_manager:** max 2; approves alone with reauth + a 20-character reason; every other
+  manager is alerted (desk, e-mail, ntfy). Rufus/Sterling name the 1–2 accounts.
+- **Freeze** (`users.frozen`, user-service `/support/freeze`): withdrawals and transfers
+  refused (`account_frozen` in the lock check, before the timed lock, so a later contact
+  change cannot lift it; payment-service says « suspendus pendant une vérification »). The
+  member is not told automatically.
+- **Authenticator reset** and **MoMo change** by support: approvals executed by user-service
+  (`/support/authenticator-reset`, `/support/momo-change`), same locks and alerts as the
+  member's own flows.
+- **Fraud queue** (« Finance → Fraude », `risk.read`): six fraud case types, worst first then
+  amount; Phase 4's risk-service will open them (`country`, `amount` accepted at intake).
+- **Case outbox** (user-service and payment-service `support.service.client.ts`): a case
+  refused on the network / 5xx / 429 is kept in `support_case_outbox` and resent every 30 s
+  (1–30 min backoff) until support answers; delivered rows expire after 30 days.
+- **Member card:** declared / usual / last country, frozen, balance A vs B (ledger); C waits
+  for Phase 2. Linked accounts and the risk score: « Risque » panel (Phase 4 part 2, `risk.read`).
+- **Release of a held withdrawal:** the Phase 4 risk release (below) covers it. A withdrawal refused
+  at approval stays `pending_admin_approval` and is approved once the member is released.
+- **Commission reversal (2026-11-23):** a finance agent or manager cites the commission deposit
+  (desk member page « Reprendre une commission », `finance.regularize.request` + reauth), another
+  finance manager approves (approval `commission_reversal`). payment-service
+  `services/commission-reversal.service.ts`: claims the deposit once (COMPLETED → RECONCILED),
+  debits the same amount from the AVAILABLE balance (balance − debt − reserved, XAF or USD) under
+  `commission-reversal:<txId>`, records a `commission_reversal` transaction. Not enough money →
+  refused, nothing debited, claim released, **no debt created** (debt is invisible to members and
+  is Rufus's call); freeze instead. Unknown outcome (user-service down) keeps the claim: « Exécuter
+  à nouveau » resumes with the same approval. The member is not notified automatically.
+  Checks: payment-service `check-commission-reversal.ts`, support `commission-reversal.test.ts`.
+- Checks: `user-service/src/scripts/check-support-phase5.ts`, support `src/tests/phase5.test.ts`,
+  support-frontend `MemberSecurityPanel.test.tsx`.
+
+### No-referral withdrawal ban (Sterling / Rufus, 2026-11-23)
+
+A member (role `user`) with **no filleul at all** (no `referrals` row with `referrer` = them, archived
+rows included) who asks for a withdrawal while holding "unexplained money" is suspended on the spot.
+Unexplained = (a) balance A above B (opening + `walletmovements`) by more than 1 XAF / 0.01 USD, XAF or
+USD, or (b) unreversed referral-commission credits (journal source `commission`, minus
+`commission-reversal` debits). Money from views, transfers, events, bonuses, refunds, admin adjustments
+and deposits is fine while the balance is explained. Not judged (never banned): a movement still
+PENDING, or a member older than the first opening snapshot without an opening row.
+- **Switch:** `NO_REFERRAL_BAN=off|log|enforce` (default off) in **both** user-service and payment-service
+  `.env`. off = not asked; log = evaluated, a `warning` case per member per day, nothing refused;
+  enforce = banned. payment-service fails closed (503) in enforce when user-service cannot answer.
+- **user-service** `services/account-ban.service.ts`: `users.ban { at, reason: 'no_referral_withdrawal'|'manual',
+  by, details, blockedBefore }` + `blocked: true` in one conditional write (`ban.at` absent), then every
+  member session, browser key and stored token ended, Redis flag `ban:<id>` (30 days, fails open).
+  Internal `POST /users/internal/:id/withdrawal-ban-check` and `POST /users/internal/:id/unban {by, reason}`
+  (ban moved to `banHistory`; an admin block set before the ban stays). The lock check answers
+  `account_banned` (so admin approval/withdrawal paths refuse too).
+- **Member contract (the app relies on it):** 403 `{ success:false, code:'ACCOUNT_BANNED', message }` on the
+  withdrawal (initiate MoMo/crypto, verify, member transfer), sign-in with the right password (a wrong one
+  stays `WRONG_PASSWORD`), verify-otp, session refresh/adopt, `GET /users/me` (database) and every
+  authenticated user-service member route (auth middleware, Redis flag).
+- **payment-service** `assertWithdrawalsNotLocked`: `account_banned` → 403 ACCOUNT_BANNED (member and admin);
+  member paths ask the rule before the ledger and fraud checks; a ban files a critical
+  `no_referral_withdrawal_ban` case (`noref-ban:<user>:<banAt>`, French summary with reasons, A/B,
+  commissions, the withdrawal) and a `balance_mismatch` risk event. Drills pass `dryRun`.
+- **Support:** the case is in « Fraude »; bell + e-mail to finance managers, support admins and super managers,
+  ntfy priority 5. Member page « Compte suspendu » banner; « Lever la suspension » = `members.unban`
+  (FM, SA, SM) + reauth + reason (≥ 20), conflict rule, audited `member.unban`, no second approver.
+  The public « Signaler un problème » form never looks the sender up: a banned member can always write.
+- Checks: user-service `src/scripts/check-account-ban.ts`, payment-service `src/scripts/check-no-referral-ban.ts`,
+  support `src/tests/no-referral-ban.test.ts`, desk `MemberBanBanner.test.tsx`.
+- **Before enforce:** run `log` and review the warning cases (members without filleuls whose A ≠ B because
+  of old untracked writes would be banned).
+
+### Email verified after payment, not at sign-up (Sterling, 2026-11-23)
+The code at sign-up lost people before they paid. `services/email-verification.service.ts`:
+- **Sign-up:** a member sign-up gets its token at once (no code; `register` answers `token` +
+  `user`, the controller's `startSession` binds the browser key and notes the sign-in, and
+  `markSignupCompleted` fires at sign-up). An annonceur sign-up keeps the code (no pack to pay).
+- **Sign-in while unpaid and unverified** (`codeFreeAccess`: never had a subscription, no XAF/USD/
+  activation balance, role user, not annonceur): the password is enough (`login` answers a token,
+  sign-in attempt outcome `signed_in`). Once paid or verified, every sign-in sends a code as before.
+- **After payment:** `getUserProfile` adds `emailVerificationRequired` (paid, never verified, account
+  created from `EMAIL_VERIFY_GATE_SINCE`, default 2026-11-23). The member app blocks on it.
+  `POST /users/me/verify-email/request` (code with purpose `verifyEmail`, e-mail channel only, same
+  per-account send limit), `…/confirm {code}`, `…/correct {email, password}` (only while unverified;
+  domain, uniqueness and password checked; no withdrawal lock, it was never verified).
+- **Not gated:** on prod 22,181 of the 63,610 active subscribers were unverified on 2026-11-23 (older
+  sign-ups); their next e-mailed sign-in code verifies them, as before.
+- Switch back: `SIGNUP_EMAIL_CODE=at_signup`. Check: `src/scripts/check-email-verify-after-payment.ts` (23).
+- Gateway: `ROBOT_CHECK_ENFORCE=login,signup` (sign-up no longer filters robots with a code).
+
+### Member authenticator (Security plan Phase 3, Sterling 2026-11-20)
+
+Rule: a member must set up an authenticator app (Google Authenticator,
+Microsoft Authenticator, 2FAS) before withdrawing or changing where money goes;
+its code replaces the e-mailed code for those actions.
+- **user-service** `services/member-auth.service.ts`, collection `memberauths`
+  (secret AES-256-GCM with `MEMBER_TOTP_ENC_KEY`, 32 bytes base64 in `.env`, one
+  per environment, never rotate; without it every setup/check answers 503).
+  Setup: `POST /users/me/authenticator/setup/request {password}` → code to the
+  account's own e-mail/WhatsApp (purpose `setupAuthenticator`) → `setup/start
+  {code}` → QR + secret → `setup/confirm {code}` → 10 backup codes shown once.
+  `GET /users/me/authenticator` = status. No subscription needed to set it up.
+- **Checks:** 6-digit app code, accepted once (`lastUsedStep`; a replay gets
+  "Ce code a déjà servi", not counted as a failure); backup code once each
+  (e-mail alert). 5 wrong codes in 24 h lock checks 15 min, then 1 h, then 24 h.
+  `AuthenticatorRequiredError` → 403 `AUTHENTICATOR_REQUIRED` (the app opens setup).
+- **payment-service** (`MEMBER_AUTHENTICATOR_REQUIRED`, default on;
+  `false` = back to the e-mailed withdrawal code): MoMo and crypto initiate call
+  `assertMemberAuthenticator` (fails closed); no withdrawal code is e-mailed
+  (a random never-sent placeholder fills `verificationCode`); `verifyWithdrawal`
+  checks the code through `POST /users/internal/:id/authenticator/verify` and
+  refuses a transaction that is not the caller's. Admin approval and
+  admin-initiated paths are unchanged. The old `/payments/crypto/payout` and
+  `/payments/crypto-payment` (paid any address from the request, no code) now
+  answer 410.
+- **Lost phone:** support checks ID + selfie, then
+  `scripts/reset-member-authenticator.ts <email|phone|id> --reason "<ticket>" --apply`:
+  removes it, locks withdrawals 72 h (reason `authenticator_reset`), e-mails the member.
+- **Part 2 (2026-11-22), for members who set up the app:**
+  - **The app code is also required to:**
+    - change the e-mail (`request-change-email {…, authCode}`);
+    - change the phone (`request-change-phone {…, authCode}`);
+    - reset the password (`reset-password {…, authCode}`).
+  - A missing code answers 403 `AUTHENTICATOR_CODE_REQUIRED` and the app shows the field. The
+    reset token survives it, and a resend for the same target needs none.
+  - Members without the app are asked nothing new.
+  - The plain profile save cannot change their phone: 409 `PHONE_CHANGE_NEEDS_CODE`. The web app
+    then saves the rest and links to « Changer de numéro ».
+  - The global error handler now passes `code` through.
+- **Setup:**
+  - **Rate limit:** 5 a minute per member (Redis, fails open).
+  - **Lock after setup:** none. Decided 2026-11-22: the member uses the app fully at once.
+    `AUTHENTICATOR_SETUP_LOCK_HOURS` stays 0. If ever set, it never shortens a longer lock.
+  - **Risky setup** (`AUTHENTICATOR_SETUP_REVIEW=log`): seen from another country, a
+    contact/payout change in the last 7 days, or flagged by the fraud engine. It notifies support
+    (`abnormal_behavior` case, alerting) and records `memberauths.setupReview`. The member keeps
+    using the app; support freezes or closes the case as fine. Decided 2026-11-22, no hold.
+- **Adoption:** a daily snapshot (03:55 Douala, `authenticator_adoption_days`) of members above
+  5,000 F who set it up. Admin `GET /users/admin/security/authenticator-adoption` (module
+  dashboard).
+- Check: `user-service/src/scripts/check-authenticator-part2.ts` (run with `REDIS_URL` for the
+  rate limit).
+- Admin withdrawals with the admin's own code + the risk decision: done 2026-11-22, see
+  "Money actions need the admin's own code" under Admin sign-in.
+- Checks: `user-service/src/scripts/check-member-authenticator.ts`,
+  `payment-service/src/scripts/check-withdrawal-authenticator.ts`.
+
+### Metrics and alerts: Prometheus + Grafana → ntfy (Security plan items 10–11, 2026-11-22)
+
+Design, alert table, deploy: `docs/security-plan/metrics.md`.
+- **Services:** `src/utils/metrics.ts` (identical in gateway, user, payment, risk, support; only
+  the service name differs) times every request by its route pattern. It also gives `timeJob()`
+  for scheduled jobs (label `task`, never `job`) and the Node process metrics.
+  - `GET /metrics` needs `Authorization: Bearer <METRICS_TOKEN>`; without the variable it answers 404.
+  - The gateway adds the main server's disk and memory (`utils/host-metrics.ts`); user-service adds
+    MongoDB's cache and connections (`utils/mongo-metrics.ts`).
+  - **A new scheduled job:** wrap it in `timeJob('<name>', fn)`.
+  - **A new route:** nothing to do. Never put an id or an amount in a label.
+- **Reaching the main server:** its nginx `infra/metrics/nginx-main-metrics.conf` listens on port
+  9101 with a self-signed certificate that Prometheus pins. Only the secondary's IP is allowed,
+  path `/<env>/<service>`. It does not go through Cloudflare.
+- **Secondary, `/opt/metrics`:** `infra/metrics/docker-compose.yml`, Prometheus v3.16.0 (30 days)
+  and Grafana 13.3.0, both on 127.0.0.1 only. Grafana is opened through an SSH tunnel to port 3300.
+  - **Alerts:** Grafana sends them to ntfy (`NTFY_URL`, `NTFY_TOPIC`, `NTFY_TOKEN` in
+    `/opt/metrics/.env`).
+  - **Rules and dashboard:** generated by `infra/metrics/make-grafana.py`.
+- Check: `user-service/src/scripts/check-metrics.ts`.
+
+### Backups and restore tests (Security plan Phase 0 item 4, 2026-11-22)
+
+Design, schedule, prod install: `docs/security-plan/backups.md`. Scripts are in `scripts/backup`,
+installed in `/opt/sbc-backup` on both servers, cron in `/etc/cron.d/sbc-backup`.
+- **What is backed up:**
+  - prod Mongo by the existing `/root/mongodb-backup.sh` (02:00);
+  - preprod Mongo by `mongo-preprod-backup.sh` (02:40, R2 `preprod-mongodb-backups/`);
+  - Blnk `blnk_preprod` on the secondary (`blnk-backup.sh`, 02:30). The main server pulls it
+    (`blnk-pull.sh`, 03:30) through the `sbcbackup` forced command and copies it to R2
+    `blnk-backups/`, so no R2 key ever goes to the secondary.
+- **Restore tests:** every backup carries before/after counts.
+  - `mongo-restore-test.sh` downloads from R2, restores into a throwaway mongod one database at a
+    time, compares the counts, deletes everything.
+  - `blnk-restore-test.sh` restores into a temporary database.
+  - Both run weekly for preprod. Prod Mongo needs Sterling's OK: `install-mongo-hooks.sh`, then the
+    commented cron line.
+- **Status:** `/var/lib/sbc-backup/status.json` → gateway `utils/backup-metrics.ts` → Grafana rules
+  (late, failed, restore failed, restore older than 35 days) → ntfy.
+- **Not backed up:** KYC's SQLite, on purpose (level 3 images must go after 30 days).
+- Tests: `scripts/backup/tests/test-mongo.sh`, `test-blnk.sh`, gateway `check-backup-metrics.ts`.
 
 ### Withdrawal investigation cheat-sheet (read before pinging Sterling)
 
@@ -669,9 +1496,11 @@ data leaves Benin and that transfer needs consent.
     delete as the admin one, plus `shareContactInfo:false`.
   - Objection: `shareContactInfo` (`PUT /me`). The cached contacts file
     (vcf-cache) now honours it too.
-- **Cookies:** the web app sets none and has no analytics; it uses
-  localStorage only. The cookie banner says so and is shown again after 60
-  days.
+- **Cookies:** no analytics or advertising cookies. Since Phase 9 part 4 (2026-11-23,
+  `SESSION_COOKIES=on`) the session itself is in three technical cookies (`sbc_at`,
+  `sbc_rt`, `sbc_csrf`, at most the session's day, cleared at logout), named in the
+  policy's « Cookies » section; everything else is localStorage. The cookie banner is
+  shown again after 60 days.
 - Assertions: `src/scripts/check-privacy.ts`.
 
 ### Phone formats: Congo-Brazzaville (+242) keeps its leading 0
@@ -716,9 +1545,13 @@ on the wrong pattern.
   `sbc-db-backups/mongodb-backups/` since 2026-11-02, the last 3 also in
   `/var/backups/sbc-mongodb`; older ones on `gs://db-backups-vps/`) restored
   into a scratch DB.
-- **user-service logs every OTP code in clear** (`Generated OTP <code> …`,
-  `user.service.ts:628`). Useful for forensics (proves who validated a code),
-  but anyone with log access can log in as a member while a code is valid.
+- **OTP codes are no longer logged** (since 2026-11-17): the log shows
+  `fp=<10 hex>`, an HMAC of the lower-cased code keyed with `SERVICE_SECRET`
+  (`otpFingerprint`, `user-service/src/utils/otp.utils.ts`; payment-service's
+  withdrawal OTP uses the same formula). To prove who validated a code, compute
+  the fingerprint of the code you have and search for it. Before that date the
+  logs held every code in clear (`Generated OTP <code> …`), so anyone with log
+  access could sign in as a member while a code was valid.
 - **The admin panel has no direct-payout screen.** `POST /api/withdrawals/admin/direct`
   is API-only, so any direct payout was sent by a hand-made request (curl/Postman).
 - Logs: `~/.pm2/logs`, ~3 days kept. Access-log lines (IP + user agent) are in
@@ -1261,6 +2094,152 @@ hand-started process (it holds port 3009) and stop it, make sure
 `sbclove-service/.env` has the same `JWT_SECRET` as `user-service/.env`, and run
 `npm install` there if `node_modules` is missing (see the section above).
 
+### SBC Impact Challenge v2 (event-service `modules/impact`, Phase 1, 2026-11-23)
+
+The multi-stage contest of the cahier des charges (qualification → 20 candidates → weeks 1–3 →
+TOP 3 → live final → tombola → SBC Impact showcase). Phase 1 = editions, candidates,
+qualification; rules, API and checks: `docs/impact-challenge/PHASE1.md`. The old monthly
+Impact Challenge (tombola-service `/api/challenges`) is untouched until v2 replaces it.
+- **Rufus's rules (2026-11-23):** an invitation = a level-1 filleul whose FIRST CLASSIQUE/CIBLE
+  pack was paid in the qualification window (a pack the candidate activated for them counts);
+  TOP 3 by week-3 paid votes; final 50 % paid votes / 30 % public vote / 20 % jury; vote money
+  all to SBC; 1 paid vote = 1 tombola ticket weighing 1 (tickets 1–10), ½ (11–50), ¼ (51+);
+  prizes editable, no same prize category twice in 365 days; no legal check of the tombola.
+- **Counting:** user-service `POST /users/internal/impact/invitations` (`reachedAt` = time of the
+  N-th paid pack, so seats follow payment order). The User model's soft-delete hook rewrites any
+  find, so "deleted" accounts can only be excluded by listing the usable ones.
+- **Seats:** only `assignSeats` in the leader-locked job (`impact-leader`, every
+  `IMPACT_TICK_MS` = 10 s) hands them out: waiting list first, then by `reachedAt`. Unique
+  partial indexes on `(editionId, seatNumber)` / `(editionId, waitlistRank)`. Never call it
+  from a request handler: two writers could exceed the seat count.
+- **Locks:** rules + qualification settings freeze when qualification opens, competition
+  settings when it starts (409 `RULES_LOCKED` with `details.fields`); prizes stay editable.
+- **Gateway:** `/api/tickets/impact/admin/*` → module `impactChallenge`; `/public/*` and `/me*`
+  are member/public routes.
+- **Verified 2026-11-23** on the local dev copy of prod: four real sponsors (181/120/89/32 paid
+  filleuls since 2026-06-01) got exactly the counts and reach times computed directly in Mongo,
+  seats in payment order though they applied in reverse.
+
+**Phase 2 (weeks 1–3, votes, TOP 3), 2026-11-23:** `docs/impact-challenge/PHASE2.md`.
+- Built in `modules/impact`, not on the Animation engine (its paid votes always split money with
+  an organizer; Impact vote money is all SBC's). **No payment-service change:** Mobile Money =
+  intent `paymentType: IMPACT_VOTE`, routed back by `metadata.impactVoteTxId` in
+  event-service's webhook controller; SBC balance = `internal/balance-spend` (ref
+  `impact-vote:<tx>`); refunds = `internal/deposit` (ref `impact-vote-refund:<tx>`) or
+  `balance-refund`. All exactly once per reference, so retries never move money twice.
+- Votes count only on payment-service's verified confirmation, once (lease + the write that
+  sets `votesCreditedAt`); late ones (round closed + 15 min grace, TOP 3 set, candidate out)
+  are refunded to the SBC balance. Jobs: reconciler (10 min), balance sweeper (unknown outcome,
+  30 min then give back), refund retries, ledger recount (5 min).
+- Admin refund and TOP 3 confirmation need the admin's own code (`modules/impact/stepup.ts`, same
+  contract as payment-service's `requireAdminStepUp`; `ADMIN_STEPUP_REQUIRED=false` turns it off).
+- Free vote: unique `(editionId, voterUserId)`; members only + accounts older than the round +
+  no self-vote by default (settings, locked at the competition start).
+- Verified 2026-11-23 through the real payment-service in sandbox: Mobile Money purchase → its
+  callback → 5 votes once; admin refund → +1 000 F deposit; balance purchase and balance refund,
+  each one wallet movement under its own reference.
+
+### SBC Support (support-service, 2026-11-17)
+
+Agent desk + member « Aide » + internal case/view-task intake. Contract:
+`docs/support/CONTRACT.md` (routes, roles, settings, env).
+- **Ports / PM2:** 3012 `support-service` (prod, DB `sbc_support`), 6012
+  `support-preprod` (DB `sbc_support_preprod`). Health `/health` (200 only when
+  Mongo and Redis answer; dependencies listed, never fatal).
+- **Gateway:** `/api/support/*` → `SUPPORT_SERVICE_URL` (path kept). It is marked
+  `public` in `admin-routes.ts`: the desk has its own agents, TOTP, cookies and
+  CSRF, and must never go through `ADMIN_ALLOWLIST`.
+- **Front:** `support-frontend/dist` on `support.` / `preprod-support.`
+  (`nginx/support-sniper`, `nginx/preprod-support-sniper`); `REBUILD_SUPPORT`
+  in the deploy scripts.
+- **Env (support-service/.env, see `.env.example`):** required
+  `SUPPORT_JWT_SECRET` (≠ `JWT_SECRET`), `TOTP_ENC_KEY` (`openssl rand -base64 32`;
+  never rotate without re-enrolling every agent), `SERVICE_SECRET`, `JWT_SECRET`
+  (same as user-service), `MONGODB_URI`, `SUPPORT_PUBLIC_URL`; then the four
+  service URLs, `DEEPSEEK_API_KEY`, `R2_*` +
+  `R2_PRIVATE_BUCKET` (default `sbc-support-private`). It refuses to start
+  without the required ones. Without the R2 keys (or with the bucket missing) every
+  attachment upload answers 503; locally, `R2_ENDPOINT` points at a MinIO instead.
+- **First deploy:** the usual new-service traps apply (section above): the
+  deploy script picks the service up only on the 2nd run, run `npm install` in
+  `support-service/` by hand, set `SUPPORT_SERVICE_URL` in `gateway-service/.env`
+  and `pm2 reload gateway-service --update-env`. Then DNS (Cloudflare, proxied)
+  for `support` / `preprod-support`, the vhosts + certificate, a Cloudflare rate
+  rule on `/api/support/desk/auth/*`, the R2
+  bucket. Check `curl localhost:3012/health` and `https://support.…/api/support/health`.
+- **First admin:** `cd support-service && node dist/scripts/create-support-admin.js
+  --email <email> --name "<name>"` prints a one-time activation link (48 h) to
+  stdout only: hand it over directly, never paste it in a chat log. The agent
+  sets a password (≥ 12 chars, not a common one) and enrols TOTP at first sign-in.
+  Lost phone: Administration → Agents → new activation link (wipes password,
+  TOTP and backup codes).
+- **Help articles (assistant):** the assistant answers only from published
+  articles. `node dist/scripts/seed-kb.js` lists the 19 starter articles
+  (`src/data/kb-starter.ts`), `--apply` adds the missing ones as drafts,
+  `--publish` publishes the seeded drafts nobody has edited. It never
+  overwrites an existing slug. Have SBC review them in Contenus first. Article
+  text must hold no price, fee or money deadline (the AI's safety check drops
+  such answers), and members' own words go in the tags: search ranks an article
+  by how many of the question's topic words it covers.
+  - How-to questions about money or the account ("comment faire un retrait",
+    "j'ai oublié mon mot de passe") get the article word for word, never the AI.
+  - Personal problems ("pas arrivé", "bloqué", an amount) keep the secure route.
+  - DeepSeek (`DEEPSEEK_API_KEY`) is called only when the member asks again and an
+    article covers the question.
+- **Live updates (LiveKit):** new messages/status changes reach the agent app and the
+  member « Aide » without a refresh. The service sends a data message (ticket id + kind,
+  never text) to `support-desk` and `support-member-<userId>`; the apps reload through
+  the API. Listen-only tokens from `GET /desk/realtime/token` and `/me/realtime/token`.
+  Needs a LiveKit server + `LIVEKIT_URL`/`LIVEKIT_API_KEY`/`LIVEKIT_API_SECRET`; the
+  host must also be in the `connect-src` of `nginx/support-sniper` (and preprod) — the
+  vhosts list `livekit.sniperbuisnesscenter.com`, change it if LiveKit lives elsewhere.
+  Without it both apps poll (5 s ticket, 15 s lists). Local: a `livekit/livekit-server`
+  container (`--dev`-style key) on `ws://localhost:7890`.
+- **Session replay and live assistance (OpenReplay, self-hosted, 2026-11-23):** OpenReplay v1.28.0
+  runs on the **secondary server** (`/opt/openreplay`, `replay.sniperbusinesscenter.com`, 30-day
+  retention; projects 1 « SBC membres », 2 « SBC preprod »). The member app records every visit
+  (passwords, codes, authenticator key/QR, backup codes and identity photos never recorded) and
+  sends the session with each ticket (« Revoir la session », audited `ticket.replay.opened`).
+  The member page has « Sessions » (`replay.read`, audited list and openings; « Regarder » live =
+  watch-only grant) and, for support agents and administrators (`assist.control`), « Assistance en direct »
+  (also on tickets): a 30-min desk grant that allows asking for control (`assistgrants`, audited
+  `assist.started`/`ended`). The member app asks `GET /me/assist/grant` before showing the viewing
+  prompt and the control prompt, the member must accept each (policy section 13), and
+  sensitive screens (money out, codes, passwords, contact/payout changes, authenticator setup,
+  identity, data) refuse control. An agent's OpenReplay account must use their desk e-mail.
+  Env: `OPENREPLAY_DASHBOARD_URL`, `OPENREPLAY_PROJECT_ID`, `OPENREPLAY_API_EMAIL`/`_PASSWORD`.
+  Install, accounts, agent access: `docs/support/OPENREPLAY.md`. Tests: support
+  `src/tests/assist.test.ts`, desk `MemberSessionsPanel.test.tsx`, UI `remoteAssist.test.ts`.
+- **Requests without an account:** `POST /api/support/public/tickets` (member app
+  `/signaler-un-probleme`, linked from the sign-in page) for people who cannot sign in.
+  The gateway's anti-robot check (ALTCHA, see Phase 9 part 3) + hidden field + 3/h and 10/day per IP. The person then chats like a member
+  (same WhatsApp-style page) with the request's key (`x-support-guest-key`, kept on the
+  device; reply emails carry the link `…/signaler-un-probleme/suivi/<id>#k=<key>`). The
+  contact details are unverified: agents must not disclose account details on such a ticket.
+  Emails with no member (agents, public requests) carry `userId` `000000000000000000000000`:
+  notification-service refuses an email without a userId, which silently dropped every
+  agent email (activation, lockout, alerts) until 2026-11-18.
+- **Analytique (desk, support administrator):** `GET /desk/analytics` computes the KPIs
+  (requests in/handled, median and p90 first response and resolution, SLA breaches, backlog
+  and its oldest, reopened, recurring categories, assistant settled without an agent, cases,
+  approvals, agent load) against the previous period, daily series, and plain-sentence
+  insights. Technical errors come from the member app (`POST /me/client-errors`,
+  `clienterror*` collections), each type open / handling / resolved (`errors.manage`); a
+  resolved type that recurs is a regression.
+- **Phone alerts (ntfy):** every new request (member, assistant, public form) is pushed to
+  `NTFY_URL`/`NTFY_TOPIC` (`services/ntfy.service.ts`, JSON publish, `NTFY_TOKEN` for a
+  protected topic): number, category, priority (urgent→5 … low→2), name, title, start of
+  the message, click → the desk ticket. No phone or email in it. Off without the two vars.
+- **Audit:** `auditlogs` is append-only and hash-chained;
+  `node dist/scripts/verify-audit-chain.js` exits 1 on any altered or missing
+  row. Give the service's Mongo user no update/remove right on it when users
+  are introduced.
+- **Money:** support never moves money. Activation, regularisation and
+  re-checks are calls to payment-service (§2.2) after an approval by a
+  different agent; kill switches live in the support `settings` collection.
+- **Tests:** `npm test` (Jest + supertest) uses `sbc_support_test` and Redis
+  DB 15 only, mocks every outbound call.
+
 ### CinetPay per-country accounts
 
 CinetPay's new platform (which we use, at `api.cinetpay.co` with OAuth) issues
@@ -1592,6 +2571,41 @@ Related: FeexPay's status API returned 502 for hours on 2026-09-05 during an MTN
 Mobile Money incident (`INTERNAL_PROCESSING_ERROR`). During a provider outage,
 manually settling anyone on SMS evidence risks crediting a payment the operator
 later reverses.
+
+### Security plan, Step A (2026-11-19, branch feature/security-step-a)
+
+The "SBC Security & Country Plan" (12 phases, P0–P11) starts with these:
+- **MoMo lock and country lock:** see "Withdrawals are locked 48 h…" above.
+- **Why a payment did not finish (P10):** `paymentintents.failure` `{group,
+  code, gateway, providerCode, providerMessage, step, httpStatus, requestId,
+  at}`. The group is decided once when recorded (`utils/payment-failure.ts`):
+  `sbc_code`, `provider_api`, `member`, `unknown`. It is recorded at every
+  initiation failure and in `handlePaymentCompletion` for every provider
+  FAILED/EXPIRED/CANCELED. An unknown provider text lands in `unknown` with
+  its `providerCode` kept (CinetPay 2010, FeexPay "ECHEC"): add a rule to the
+  `RULES` table once its meaning is known.
+  `src/scripts/check-payment-failure-reasons.ts`.
+- **FeexPay status-check errors no longer set ERROR.** `checkFeexpayTransactionStatus`
+  (and its by-session twin) used to set the payment to ERROR whenever FeexPay's
+  status API failed, which took it out of the payin reconciler for good, and could
+  overwrite a SUCCEEDED when completion threw afterwards. The status is left as it
+  was; the error goes to `metadata.feexpayStatusCheckError`.
+- **MoneyFusion payin status host.** `www.pay.moneyfusion.net` (their documented
+  host) fails the TLS handshake; `pay.moneyfusion.net` answers the same
+  `/paiementNotif/<token>` route (`MONEYFUSION_STATUS_URL`). The client returned
+  null on the failure and the reconciler counted it as an answer, so MoneyFusion
+  payins were never actually reconciled. A transport failure now throws (not
+  counted). MoneyFusion keeps an abandoned checkout `pending` forever.
+  Read-only audit: `src/scripts/audit-stuck-moneyfusion-payins.ts` (≤ 5 calls/s,
+  CSV, flags members who paid again later: crediting those would pay twice).
+- **Redis for hot counters:** `utils/redis.ts` in user, gateway and payment
+  services (identical but for the service name). Off while `REDIS_URL` is unset;
+  down or slower than 150 ms returns the caller's fallback (fail open), every
+  key `sbc:<service>:…` with a TTL. No caller yet. `check-redis-fail-open.ts`.
+- **Indexes:** `scripts/security-plan/indexes.mongosh.js` (dry run unless
+  `APPLY=true`, never drops; reports the redundant `referrals` indexes:
+  `referrer_1`, `archived_1`, to remove from the schema first).
+- **Load test:** `scripts/security-plan/k6/` (preprod only, README).
 
 ### Master deploys need ONE click (post-PR #73)
 

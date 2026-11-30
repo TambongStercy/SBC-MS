@@ -22,6 +22,8 @@ ALL_SERVICES=(
   "sbclove-service"
   "advertising-service"
   "event-service"
+  "support-service"
+  "risk-service"
 )
 
 ROOT_DIR=$(pwd)

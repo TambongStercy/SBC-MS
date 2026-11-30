@@ -1,3 +1,5 @@
+import { bindAtSignIn, revokeSessionKey } from '../../services/session-keys.service';
+import { endCookieSession, openCookieSession, wantsCookieSession } from '../../services/member-session.service';
 import { Request, Response } from 'express';
 import { userService } from '../../services/user.service';
 import logger from '../../utils/logger';
@@ -9,8 +11,10 @@ import { ContactSearchFilters, UserSex } from '../../types/contact.types';
 import { isValidObjectId, Types } from 'mongoose';
 import { NextFunction, Request as ExpressRequest } from 'express';
 import { AppError, OtpThrottledError } from '../../utils/errors';
+import { memberAuthService } from '../../services/member-auth.service';
 import { normalizePhoneNumber } from '../../utils/phone.utils';
 import UserModel, { UserRole } from '../../database/models/user.model';
+import { AccountBannedError, bannedBody, isBanned } from '../../services/account-ban.service';
 import { authorize } from '../middleware/rbac.middleware';
 import { notificationService, DeliveryChannel } from '../../services/clients/notification.service.client';
 import config from '../../config';
@@ -26,6 +30,30 @@ import {
 } from '../../services/leaderboard.service';
 import { startOfCurrentMonthDouala } from '../../database/repositories/referral.repository';
 import { parseAdminFilters, AdminFilterError } from '../../utils/admin-filters';
+import { doualaDay, ingestActivityBatch, ipRange, SIGNALS_POLICY_VERSION } from '../../services/activity-signals.service';
+import { noteSignIn } from '../../services/dormancy.service';
+import { riskEvent } from '../../utils/risk-event';
+import { recordCodeStep, recordPasswordStep, signinContext } from '../../services/signin-attempts.service';
+import { PRIVACY_POLICY_VERSION } from '../../config/privacy';
+import { markSignupCompleted, markSignupWrongCode, recordSignupAttempt, signupContext } from '../../services/signup-attempts.service';
+import { confirmEmailVerification, correctUnverifiedEmail, requestEmailVerification } from '../../services/email-verification.service';
+
+/** Fire-and-forget: one login in the day's signals (headers set by nginx / the gateway). */
+function recordLogin(userId: string, req: Request): void {
+    const h = (k: string) => { const v = req.headers[k]; return typeof v === 'string' ? v : undefined; };
+    const now = new Date();
+    const client = h('x-sbc-client');
+    const source = client === 'web' || client === 'app' ? client : 'api';
+    const device = h('x-sbc-device');
+    const range = ipRange(h('x-real-ip') || req.ip);
+    const asn = Number(h('x-sbc-asn'));
+    void ingestActivityBatch([{
+        userId, day: doualaDay(now), country: h('x-sbc-geo') || 'XX', requests: 0, logins: 1,
+        sources: { [source]: 0 }, devices: device ? [device] : [], ipRanges: range ? [range] : [],
+        asns: Number.isInteger(asn) && asn > 0 ? [asn] : [], firstAt: now, lastAt: now,
+    }]).catch(() => undefined);
+}
+
 
 /**
  * A refused code send. The wait goes in the body for the app's countdown and in
@@ -36,6 +64,16 @@ const sendOtpThrottled = (res: Response, error: OtpThrottledError): void => {
     res.status(429).json({ success: false, message: error.message, retryAfterSeconds: error.retryAfterSeconds });
 };
 
+
+/** Optional ledger fields a service may send with a balance change. */
+function movementFromBody(body: any, defaultSource: string): { reference?: string; source: string; description?: string } {
+    const clean = (v: unknown, max: number) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined);
+    return {
+        reference: clean(body?.reference, 200),
+        source: clean(body?.source, 100) || defaultSource,
+        description: clean(body?.description, 500),
+    };
+}
 const log = logger.getLogger('UserController');
 
 // Explicitly type AuthenticatedRequest if global augmentation is unreliable
@@ -137,7 +175,7 @@ export class UserController {
                 res.status(400).json({ success: false, message: 'A positive amount is required' });
                 return;
             }
-            const updated = await userRepository.spendBalance(req.params.userId, amount);
+            const updated = await userRepository.spendBalance(req.params.userId, amount, movementFromBody(req.body, 'balance-spend'));
             if (!updated) {
                 res.status(409).json({ success: false, message: 'Insufficient balance' });
                 return;
@@ -145,6 +183,10 @@ export class UserController {
             res.status(200).json({ success: true, data: { balance: updated.balance } });
         } catch (error: any) {
             log.error(`Error spending balance: ${error.message}`);
+            if (error?.statusCode === 409) {
+                res.status(409).json({ success: false, code: error.code, message: error.message });
+                return;
+            }
             res.status(500).json({ success: false, message: 'Failed to spend balance' });
         }
     }
@@ -217,8 +259,8 @@ export class UserController {
 
             const numericAmount = Number(amount);
 
-            // Update balance
-            const newBalance = await this.userService.updateBalance(userId, numericAmount);
+            // Update balance (optional reference/source from the caller make it idempotent and traceable in the ledger)
+            const newBalance = await this.userService.updateBalance(userId, numericAmount, movementFromBody(req.body, 'payment-service'));
 
             if (newBalance === null) {
                 res.status(404).json({
@@ -234,6 +276,10 @@ export class UserController {
             });
         } catch (error: any) {
             log.error(`Error updating user balance: ${error.message}`);
+            if (error?.statusCode === 409) {
+                res.status(409).json({ success: false, code: error.code, message: error.message });
+                return;
+            }
             res.status(500).json({
                 success: false,
                 message: 'Error updating user balance'
@@ -252,13 +298,15 @@ export class UserController {
     async updateSbcLiveBalance(req: Request, res: Response): Promise<void> {
         try {
             const userId = req.params.userId;
-            const { amount } = req.body;
+            const { amount, reference } = req.body;
             if (amount === undefined || isNaN(Number(amount))) {
                 res.status(400).json({ success: false, message: 'Valid amount is required' });
                 return;
             }
             const numericAmount = Number(amount);
-            const updated = await userRepository.updateSbcLiveBalance(userId, numericAmount);
+            // Optional (payment-service since 2026-11-23): makes a replay move nothing.
+            const ref = typeof reference === 'string' && /^[\w:.\-]{3,150}$/.test(reference) ? reference : undefined;
+            const updated = await userRepository.updateSbcLiveBalance(userId, numericAmount, ref);
             if (updated === null) {
                 if (numericAmount < 0) {
                     res.status(409).json({ success: false, message: 'Insufficient SBC Live balance' });
@@ -328,7 +376,7 @@ export class UserController {
             const numericAmount = Number(amount);
 
             // Update USD balance
-            const newUsdBalance = await this.userService.updateUsdBalance(userId, numericAmount);
+            const newUsdBalance = await this.userService.updateUsdBalance(userId, numericAmount, movementFromBody(req.body, 'payment-service'));
 
             if (newUsdBalance === null) {
                 res.status(404).json({
@@ -344,6 +392,10 @@ export class UserController {
             });
         } catch (error: any) {
             log.error(`Error updating user USD balance: ${error.message}`);
+            if (error?.statusCode === 409) {
+                res.status(409).json({ success: false, code: error.code, message: error.message });
+                return;
+            }
             res.status(500).json({
                 success: false,
                 message: 'Error updating user USD balance'
@@ -681,6 +733,10 @@ export class UserController {
                 message: 'Crypto wallet information updated successfully'
             });
         } catch (error: any) {
+            if (error instanceof AppError) {
+                res.status(error.statusCode).json({ success: false, message: error.message, code: (error as any).code });
+                return;
+            }
             log.error(`Error updating crypto wallet: ${error.message}`);
             res.status(500).json({
                 success: false,
@@ -817,6 +873,8 @@ export class UserController {
      * @route POST /api/users/register
      */
     async register(req: Request, res: Response): Promise<void> {
+        // Security plan Phase 11: every sign-up form sent is recorded with its outcome (buffered, after the answer).
+        const signup = signupContext(req);
         try {
             log.info('Registering a new user');
 
@@ -837,11 +895,13 @@ export class UserController {
                 } else {
                     log.warn(`Phone number normalization failed for registration. Raw: ${registrationData.phoneNumber}, Country: ${registrationData.country}`);
                     res.status(400).json({ success: false, message: 'Invalid phone number or country code provided. Please ensure the phone number matches the selected country.' });
+                    recordSignupAttempt(signup, { reason: 'invalid_phone', step: 'form' });
                     return;
                 }
             } else if (registrationData.phoneNumber) { // If phoneNumber is present but not a string or country missing for normalization
                 log.warn(`Phone number provided for registration but country code missing or phone not a string. Raw: ${registrationData.phoneNumber}, Country: ${registrationData.country}`);
                 res.status(400).json({ success: false, message: 'A valid phone number and country code are required for phone number registration.' });
+                recordSignupAttempt(signup, { reason: 'invalid_phone', step: 'form' });
                 return;
             }
             // --- End Phone Number Normalization ---
@@ -853,10 +913,34 @@ export class UserController {
             // Temporarily disabled to avoid conflicts with existing recovery mechanism
             // this.processUserRecovery(result.userId, registrationData.email, registrationData.phoneNumber);
 
-            res.status(200).json({ success: true, data: result }); // 200 OK, indicating next step is needed
+            const token = (result as any).token as string | undefined;
+            if (token) {
+                // No code at sign-up (email verified after payment): the session opens now.
+                const { user, grant } = await this.startSession(req, res, result.userId, token);
+                res.status(200).json({ success: true, data: { message: result.message, userId: result.userId, ...grant, user } });
+                recordLogin(String(result.userId), req);
+            } else {
+                res.status(200).json({ success: true, data: result }); // 200 OK, indicating next step is needed
+            }
+            recordSignupAttempt(signup, { userId: result.userId });
+            if (token) markSignupCompleted(String(result.userId));
+            // Security plan Phases 4 and 8: fraud engine (sign-up bursts) and KYC level 1, in the background.
+            // The network (/24 + user agent) and device go along only once the member accepted the
+            // policy that announces these signals (as Phase 1); risk-service keeps them as HMACs.
+            const signalsOk = (registrationData as any).consents?.privacy === true && PRIVACY_POLICY_VERSION >= SIGNALS_POLICY_VERSION();
+            riskEvent('signup', result.userId, signalsOk ? {
+                ipRange: ipRange(req.ip),
+                userAgent: String(req.headers['user-agent'] || '').slice(0, 300) || undefined,
+                device: typeof req.headers['x-sbc-device'] === 'string' ? req.headers['x-sbc-device'] : undefined,
+                // network number from the gateway's own lookup (free IP files): hosting/VPN rule
+                asn: Number(req.headers['x-sbc-asn']) || undefined,
+                // Cloudflare marks Tor exit nodes with the country T1 (rule tor_network)
+                tor: String(req.headers['x-sbc-geo'] || '').toUpperCase() === 'T1' || undefined,
+            } : {});
         } catch (error: any) {
             log.error('Error registering a new user', error);
             res.status(400).json({ success: false, message: error.message });
+            recordSignupAttempt(signup, { error });
         }
     }
 
@@ -868,6 +952,9 @@ export class UserController {
         // Declare variables outside try block so they're accessible in catch
         let email: string | undefined;
         let normalizedPhone: string | null | undefined;
+        // Security plan Phase 1: every sign-in attempt is recorded, success or not.
+        const signin = signinContext(req);
+        const typed = () => (typeof req.body?.email === 'string' && req.body.email) || (typeof req.body?.phoneNumber === 'string' && req.body.phoneNumber) || null;
         
         try {
             const { email: reqEmail, phoneNumber, password } = req.body;
@@ -879,6 +966,7 @@ export class UserController {
                     success: false, 
                     message: 'Email or phone number is required' 
                 });
+                recordPasswordStep(signin, null, 'invalid');
                 return;
             }
             
@@ -892,6 +980,7 @@ export class UserController {
                         success: false, 
                         message: 'Invalid phone number format. Please include country code (e.g., 237670123456)' 
                     });
+                    recordPasswordStep(signin, typed(), 'invalid');
                     return;
                 }
                 normalizedPhone = normalized;
@@ -900,11 +989,30 @@ export class UserController {
             
             // Now returns { message, userId }
             const result = await this.userService.loginUser(email, normalizedPhone || '', password, req.ip);
+            if (result.token) {
+                // Unpaid and unverified account: the password is enough (email verified after payment).
+                const { user, grant } = await this.startSession(req, res, result.userId, result.token);
+                res.status(200).json({ success: true, data: { message: result.message, userId: result.userId, otpSent: false, ...grant, user } });
+                recordPasswordStep(signin, normalizedPhone || email || typed(), 'signed_in', result.userId);
+                recordLogin(String(result.userId), req);
+                return;
+            }
             res.status(200).json({ success: true, data: result }); // 200 OK, indicating next step is needed
+            recordPasswordStep(signin, normalizedPhone || email || typed(), 'code_sent', (result as any)?.userId ? String((result as any).userId) : null);
         } catch (error: any) {
+            // Suspended account, right password (services/account-ban.service.ts): member app contract.
+            if (error instanceof AccountBannedError) {
+                recordPasswordStep(signin, normalizedPhone || email || typed(), 'blocked');
+                res.status(403).json(bannedBody());
+                return;
+            }
             // Check if the error is due to user not found (potential recovery case)
             const isUserNotFound = error.message?.startsWith('USER_NOT_FOUND:');
             const isWrongPassword = error.message?.startsWith('WRONG_PASSWORD:');
+            recordPasswordStep(signin, normalizedPhone || email || typed(),
+                isUserNotFound ? 'unknown_account' : isWrongPassword ? 'wrong_password'
+                    : /blocked|bloqu|inactive|deleted/i.test(String(error?.message)) ? 'blocked'
+                    : /required|invalid/i.test(String(error?.message)) ? 'invalid' : 'error');
             
             if (isUserNotFound && (email || normalizedPhone)) {
                 // Check if this email/phone has already been recovered to avoid suggesting duplicate recovery
@@ -964,6 +1072,51 @@ export class UserController {
         }
     }
 
+    /** What the code step does once a session is granted: device key, sign-in date, profile. */
+    private async startSession(req: Request, res: Response, userId: string, token: string) {
+        const grant = await this.grantSession(req, res, userId, token);
+        await noteSignIn(String(userId), { country: req.header('x-sbc-geo'), deviceId: req.header('x-sbc-device') });
+        return { user: await this.userService.getUserProfile(String(userId)), grant };
+    }
+
+    /**
+     * Security plan Phase 9: how a granted session reaches the browser. A web app that asks for
+     * it (`X-SBC-Session: cookie`, SESSION_COOKIES=on) gets HttpOnly cookies and no token in the
+     * body (`session: 'cookie'`); every other client gets the token as before. Either way the
+     * browser's signing key is bound to the token it will use.
+     */
+    private async grantSession(req: Request, res: Response, userId: string, token: string): Promise<{ token?: string; session?: 'cookie' }> {
+        if (wantsCookieSession(req)) {
+            try {
+                const u = await UserModel.findById(userId).select('email role').lean();
+                if (u) {
+                    await openCookieSession(req, res, u as any, { publicKey: req.body?.devicePublicKey });
+                    return { session: 'cookie' };
+                }
+            } catch (err: any) {
+                this.log.error(`Cookie session for ${userId} failed, token in the body instead: ${err?.message ?? err}`);
+            }
+        }
+        await bindAtSignIn(token, String(userId), req.body?.devicePublicKey, req.header('x-sbc-device'));
+        return { token };
+    }
+
+    /** @route POST /users/me/verify-email/request — the code to the account's email (after payment). */
+    async requestEmailVerification(req: AuthenticatedRequest, res: Response): Promise<void> {
+        return this.memberAction(req, res, 'Le code n’a pas pu être envoyé. Réessayez.', id => requestEmailVerification(id));
+    }
+
+    /** @route POST /users/me/verify-email/confirm { code } */
+    async confirmEmailVerification(req: AuthenticatedRequest, res: Response): Promise<void> {
+        return this.memberAction(req, res, 'La vérification a échoué. Réessayez.', id => confirmEmailVerification(id, req.body?.code));
+    }
+
+    /** @route POST /users/me/verify-email/correct { email, password } — only while never verified. */
+    async correctUnverifiedEmail(req: AuthenticatedRequest, res: Response): Promise<void> {
+        return this.memberAction(req, res, 'L’adresse n’a pas pu être corrigée. Réessayez.',
+            id => correctUnverifiedEmail(id, req.body || {}, (e: string) => this.userService.isValidEmailDomain(e)));
+    }
+
     /**
      * Verify OTP provided after registration or login
      * @route POST /api/users/verify-otp
@@ -981,13 +1134,28 @@ export class UserController {
             // Ensure userId is a string before passing
             const userProfile = await this.userService.getUserProfile(userId.toString());
 
+            recordCodeStep(signinContext(req), String(userId), !!(result.isValid && result.newToken));
+            // A code asked before the suspension must not open a session (only said once the code matched).
+            if (result.isValid && result.newToken && isBanned(await UserModel.findById(userId).select('ban').lean() as any)) {
+                res.status(403).json(bannedBody());
+                return;
+            }
             if (result.isValid && result.newToken) {
                 // If valid and a new token was generated, return it
                 this.log.info(`OTP verification successful for userId: ${userId}`);
-                res.status(200).json({ success: true, message: 'Verification successful', data: { token: result.newToken, user: userProfile } });
+                // Security plan Phase 9: the session (cookies or token), the browser's signing key bound to it.
+                const grant = await this.grantSession(req, res, String(userId), result.newToken);
+                // Security plan Phase 7: the sign-in date; a dormant account coming back is held before it gets its token.
+                await noteSignIn(String(userId), { country: req.header('x-sbc-geo'), deviceId: req.header('x-sbc-device') });
+                res.status(200).json({ success: true, message: 'Verification successful', data: { ...grant, user: userProfile } });
+                // Security plan Phase 1: a sign-in counts in the day's signals (consenting members only).
+                recordLogin(String(userId), req);
+                // Phase 11: the first code entered completes a sign-up (matches nothing on later sign-ins).
+                markSignupCompleted(String(userId));
             } else {
                 // If invalid or no token generated (e.g., wrong otpType used)
                 this.log.warn(`OTP verification failed for userId: ${userId}`);
+                markSignupWrongCode(String(userId));
                 res.status(401).json({ success: false, message: 'Invalid or expired OTP code' });
             }
         } catch (error: any) {
@@ -1010,6 +1178,11 @@ export class UserController {
             }
 
             const userId = req.user.userId;
+            // Suspended member: the database decides here (the auth middleware's Redis flag fails open).
+            if (isBanned(await UserModel.findById(userId).select('ban').lean() as any)) {
+                res.status(403).json(bannedBody());
+                return;
+            }
             // Ensure userId is a string before passing
             const userProfile = await this.userService.getUserProfile(userId.toString());
 
@@ -1036,6 +1209,10 @@ export class UserController {
                 return;
             }
             await this.userService.logoutUser(req.user.userId);
+            // Security plan Phase 9: this token's browser key stops working; a cookie session ends.
+            const auth = req.header('authorization') || '';
+            if (auth.startsWith('Bearer ')) await revokeSessionKey(auth.slice(7));
+            await endCookieSession(req, res, (req.user as any)?.sid ?? null);
             res.status(200).json({ success: true, message: 'Logout successful' });
         } catch (error: any) {
             log.error("Error in logout", error);
@@ -1109,14 +1286,14 @@ export class UserController {
             const updateData: Record<string, any> = {};
             if (name !== undefined) updateData.name = name;
             if (region !== undefined) updateData.region = region;
-            if (country !== undefined) updateData.country = country;
+            // `country` is read but never saved: members cannot change it (support does).
+            void country;
             if (city !== undefined) updateData.city = city;
             if (phoneNumber !== undefined) {
                 // --- Phone Number Normalization for Update ---
-                // For phone number updates, we need the country.
-                // If `country` is also being updated, use that. Otherwise, fetch the user's current country.
-                let countryForNormalization = country; // Country from request body
-                if (!countryForNormalization) {
+                // Normalized with the account's own country (the body's country is ignored).
+                let countryForNormalization: string | undefined;
+                {
                     const currentUser = await this.userService.getUserProfile(userId); // Fetch current profile
                     if (currentUser && currentUser.country) {
                         countryForNormalization = currentUser.country;
@@ -1222,6 +1399,10 @@ export class UserController {
 
         } catch (error: any) {
             log.error(`Error modifying user profile: ${error.message}`);
+            if (error instanceof AppError) {
+                res.status(error.statusCode).json({ success: false, message: error.message, code: (error as any).code });
+                return;
+            }
             // Handle specific errors, e.g., duplicate phone number if changed
             if (error.message.includes('duplicate key') && error.message.includes('phoneNumber')) {
                 res.status(409).json({ success: false, message: 'Phone number is already in use.' });
@@ -2444,7 +2625,7 @@ export class UserController {
                 return;
             }
 
-            await this.userService.requestChangeEmailOtp(userId, newEmail, req.body?.password);
+            await this.userService.requestChangeEmailOtp(userId, newEmail, req.body?.password, req.body?.authCode);
 
             // Return success message indicating OTP sent to the NEW email
             res.status(200).json({ success: true, message: `An OTP has been sent to ${newEmail} to verify the change.` });
@@ -2453,10 +2634,126 @@ export class UserController {
             log.error(`[Controller] Error requesting change email OTP for user ${req.user?.userId}:`, error);
             // If AppError, use its message and status, otherwise generic 500
             if (error instanceof AppError) {
-                res.status(error.statusCode).json({ success: false, message: error.message });
+                res.status(error.statusCode).json({ success: false, message: error.message, ...((error as any).code ? { code: (error as any).code } : {}) });
             } else {
                 res.status(500).json({ success: false, message: 'An error occurred while processing your request.' });
             }
+        }
+    }
+
+    /**
+     * @route POST /users/internal/activity/batch (service: the gateway)
+     * Security plan Phase 1: aggregated request signals, stored for consenting members only.
+     */
+    async ingestActivityBatch(req: Request, res: Response): Promise<void> {
+        try {
+            const r = await ingestActivityBatch(req.body?.records || []);
+            res.status(200).json({ success: true, data: r });
+        } catch (error: any) {
+            log.error('[Controller] Activity batch failed:', error);
+            res.status(500).json({ success: false, message: 'Activity batch failed.' });
+        }
+    }
+
+    /** Runs a member action and answers with the service's result; AppError → its status, message and code. */
+    private async memberAction(req: AuthenticatedRequest, res: Response, failMessage: string, run: (userId: string) => Promise<unknown>): Promise<void> {
+        const userId = req.user?.userId;
+        if (!userId) {
+            res.status(401).json({ success: false, message: 'Authentication required.' });
+            return;
+        }
+        try {
+            const data = await run(userId);
+            res.status(200).json({ success: true, data });
+        } catch (error: any) {
+            if (error instanceof AppError) {
+                res.status(error.statusCode).json({ success: false, message: error.message, ...((error as any).code ? { code: (error as any).code } : {}) });
+                return;
+            }
+            log.error(`[Controller] ${failMessage} (user ${userId}):`, error);
+            res.status(500).json({ success: false, message: failMessage });
+        }
+    }
+
+    /**
+     * @route POST /users/me/momo/change { momoNumber, momoOperator, password, code }
+     * `code` comes from the member's authenticator app (or is a backup code).
+     * 403 AUTHENTICATOR_REQUIRED when the member has none yet.
+     */
+    async changeMomo(req: AuthenticatedRequest, res: Response): Promise<void> {
+        return this.memberAction(req, res, 'Le changement n’a pas pu être enregistré. Réessayez.', id => this.userService.changeMomo(id, req.body || {}));
+    }
+
+    /** @route POST /users/crypto/wallet/change { cryptoWalletCurrency, cryptoWalletAddress, password, code } */
+    async changeCryptoWallet(req: AuthenticatedRequest, res: Response): Promise<void> {
+        return this.memberAction(req, res, 'Le changement n’a pas pu être enregistré. Réessayez.', id => this.userService.changeCryptoWallet(id, req.body || {}));
+    }
+
+    /**
+     * The old e-mailed-code routes (request-change / confirm-change), kept so
+     * an app opened before the update gets a clear answer instead of a 404.
+     */
+    async retiredChangeCodeRoute(_req: AuthenticatedRequest, res: Response): Promise<void> {
+        res.status(410).json({
+            success: false,
+            code: 'APP_UPDATE_REQUIRED',
+            message: 'Rechargez la page : le changement se confirme maintenant avec votre mot de passe et le code de l’application d’authentification.',
+        });
+    }
+
+    /** @route GET /users/me/authenticator */
+    async getAuthenticatorStatus(req: AuthenticatedRequest, res: Response): Promise<void> {
+        return this.memberAction(req, res, 'Le statut n’a pas pu être lu. Réessayez.', id => memberAuthService.status(id));
+    }
+
+    /** @route POST /users/me/authenticator/setup/request { password } (no password: resend while a code is live) */
+    async requestAuthenticatorSetup(req: AuthenticatedRequest, res: Response): Promise<void> {
+        return this.memberAction(req, res, 'Le code n’a pas pu être envoyé. Réessayez.', id => memberAuthService.requestSetup(id, req.body || {}));
+    }
+
+    /** @route POST /users/me/authenticator/setup/start { code } → QR code + secret */
+    async startAuthenticatorSetup(req: AuthenticatedRequest, res: Response): Promise<void> {
+        return this.memberAction(req, res, 'La configuration n’a pas pu démarrer. Réessayez.', id => memberAuthService.startSetup(id, req.body || {}));
+    }
+
+    /** @route POST /users/me/authenticator/setup/confirm { code } → 10 backup codes, shown once */
+    async confirmAuthenticatorSetup(req: AuthenticatedRequest, res: Response): Promise<void> {
+        return this.memberAction(req, res, 'La configuration n’a pas pu être terminée. Réessayez.', id => memberAuthService.confirmSetup(id, req.body || {}));
+    }
+
+    /** @route GET /users/internal/:userId/authenticator (service) → { enabled } */
+    async internalAuthenticatorStatus(req: Request, res: Response): Promise<void> {
+        try {
+            const enabled = await memberAuthService.isEnabled(req.params.userId);
+            res.status(200).json({ success: true, data: { enabled } });
+        } catch (error: any) {
+            log.error(`[Controller] Authenticator status failed for ${req.params.userId}:`, error);
+            res.status(500).json({ success: false, message: 'Authenticator status unavailable.' });
+        }
+    }
+
+    /**
+     * @route POST /users/internal/:userId/authenticator/verify { code, action } (service)
+     * payment-service confirms a withdrawal with it; event-service a juror's scores
+     * (SBC Impact Challenge final). Answers 200 { ok: true } or the refusal's
+     * status/message/code (400 wrong, 429 locked, 403 none).
+     */
+    async internalVerifyAuthenticator(req: Request, res: Response): Promise<void> {
+        const action = req.body?.action === 'withdrawal' || req.body?.action === 'impact_jury' ? req.body.action as 'withdrawal' | 'impact_jury' : null;
+        if (!action) {
+            res.status(400).json({ success: false, message: 'Unknown action.' });
+            return;
+        }
+        try {
+            const r = await memberAuthService.verifyCode(req.params.userId, req.body?.code, action);
+            res.status(200).json({ success: true, data: { ok: true, ...r } });
+        } catch (error: any) {
+            if (error instanceof AppError) {
+                res.status(error.statusCode).json({ success: false, message: error.message, ...((error as any).code ? { code: (error as any).code } : {}) });
+                return;
+            }
+            log.error(`[Controller] Authenticator verify failed for ${req.params.userId}:`, error);
+            res.status(500).json({ success: false, message: 'Authenticator check unavailable.' });
         }
     }
 
@@ -2476,7 +2773,7 @@ export class UserController {
                 throw new AppError('Either OTP code or password reset token is required.', 400);
             }
 
-            await this.userService.resetPassword(email, newPassword, otpCode, passwordResetToken);
+            await this.userService.resetPassword(email, newPassword, otpCode, passwordResetToken, req.body?.authCode);
             res.status(200).json({ success: true, message: 'Password has been reset successfully.' });
         } catch (error) {
             next(error);
@@ -2533,7 +2830,7 @@ export class UserController {
                 return;
             }
 
-            await this.userService.requestChangePhoneOtp(userId, newPhoneNumber);
+            await this.userService.requestChangePhoneOtp(userId, newPhoneNumber, req.body?.authCode);
 
             // Return success message indicating OTP sent to the NEW phone number
             res.status(200).json({ success: true, message: `An OTP has been sent to ${newPhoneNumber} via WhatsApp to verify the change.` });
@@ -2542,7 +2839,7 @@ export class UserController {
             log.error(`[Controller] Error requesting change phone OTP for user ${req.user?.userId}:`, error);
             // If AppError, use its message and status, otherwise generic 500
             if (error instanceof AppError) {
-                res.status(error.statusCode).json({ success: false, message: error.message });
+                res.status(error.statusCode).json({ success: false, message: error.message, ...((error as any).code ? { code: (error as any).code } : {}) });
             } else {
                 res.status(500).json({ success: false, message: 'An error occurred while processing your request.' });
             }

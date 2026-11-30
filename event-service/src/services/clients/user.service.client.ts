@@ -164,3 +164,97 @@ export const getUserIdsByCountry = async (country: string): Promise<string[]> =>
     }
     return (data.data as unknown[]).map(String);
 };
+
+// ---------- SBC Impact Challenge ----------
+
+export interface ImpactInvitationStats {
+    referrerId: string;
+    valid: number;
+    pending: number;
+    reachedAt: string | null;
+}
+
+/**
+ * Qualification counter (user-service owns referrals and subscriptions). Throws
+ * on failure: the caller keeps the previous counts rather than writing zeros.
+ * At most 200 referrers per call (user-service's cap).
+ */
+export const getImpactInvitations = async (args: {
+    referrerIds: string[];
+    from: Date;
+    to: Date;
+    need: number;
+    changedSince?: Date;
+}): Promise<ImpactInvitationStats[]> => {
+    if (args.referrerIds.length === 0) return [];
+    const { data } = await client.post('/users/internal/impact/invitations', {
+        referrerIds: args.referrerIds,
+        from: args.from.toISOString(),
+        to: args.to.toISOString(),
+        need: args.need,
+        changedSince: args.changedSince?.toISOString(),
+    }, { timeout: 30000 });
+    if (!data?.success) throw new AppError(data?.message || 'user-service refused impact/invitations', 502);
+    return data.data as ImpactInvitationStats[];
+};
+
+export interface ImpactMember {
+    _id: string;
+    name: string;
+    avatar?: string;
+    country?: string;
+    city?: string;
+    referralCode?: string;
+    isMember: boolean;
+    unavailable: boolean;
+    createdAt?: string;
+}
+
+/** Profile subset for candidacies. Throws on failure (eligibility must not be guessed). */
+export const getImpactMembers = async (userIds: string[]): Promise<ImpactMember[]> => {
+    if (userIds.length === 0) return [];
+    const { data } = await client.post('/users/internal/impact/members', { userIds });
+    if (!data?.success) throw new AppError(data?.message || 'user-service refused impact/members', 502);
+    return data.data as ImpactMember[];
+};
+
+/**
+ * The admin's own authenticator code before a money or result action (same
+ * check as payment-service's requireAdminStepUp). Keeps user-service's status
+ * and code (ADMIN_CODE_REQUIRED / _INVALID / _LOCKED); unreachable → 503.
+ */
+export const adminStepUp = async (input: {
+    userId: string; sid: string; code?: string; backupCode?: string; action: string; ip?: string; userAgent?: string;
+}): Promise<{ until: string; method: string }> => {
+    try {
+        const { data } = await client.post('/users/internal/admin-step-up', input, { timeout: 8000 });
+        return data?.data;
+    } catch (err: any) {
+        const status = err?.response?.status;
+        if (status && status < 500) {
+            throw new AppError(err.response?.data?.message || 'Code requis.', status, true, err.response?.data?.code);
+        }
+        log.error(`admin step-up check failed for ${input.userId}: ${err?.message}`);
+        throw new AppError('La vérification du code est momentanément indisponible. Réessayez dans quelques minutes.', 503, true, 'STEP_UP_UNAVAILABLE');
+    }
+};
+
+/**
+ * A member's authenticator-app code (Security plan Phase 3), for an SBC Impact
+ * juror confirming their scores. Keeps user-service's refusal (400 wrong code,
+ * 429 locked, 403 AUTHENTICATOR_REQUIRED when the member never set it up);
+ * unreachable → 503.
+ */
+export const verifyMemberAuthenticator = async (userId: string, code: string): Promise<void> => {
+    try {
+        const { data } = await client.post(`/users/internal/${encodeURIComponent(userId)}/authenticator/verify`, { code, action: 'impact_jury' }, { timeout: 8000 });
+        if (!data?.success || !data?.data?.ok) throw new AppError(data?.message || 'Code refusé.', 400, true, 'AUTH_CODE_INVALID');
+    } catch (err: any) {
+        if (err instanceof AppError) throw err;
+        const status = err?.response?.status;
+        if (status && status < 500) {
+            throw new AppError(err.response?.data?.message || 'Code refusé.', status, true, err.response?.data?.code || (status === 403 ? 'AUTHENTICATOR_REQUIRED' : 'AUTH_CODE_INVALID'));
+        }
+        throw new AppError('La vérification du code est momentanément indisponible. Réessayez dans un instant.', 503, true, 'STEP_UP_UNAVAILABLE');
+    }
+};

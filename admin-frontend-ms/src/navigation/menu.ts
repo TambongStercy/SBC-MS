@@ -3,6 +3,9 @@ import {
   Activity01Icon,
   Agreement01Icon,
   Analytics01Icon,
+  Award01Icon,
+  StarIcon,
+  Moon02Icon,
   Calendar03Icon,
   ChampionIcon,
   ChartIncreaseIcon,
@@ -65,7 +68,8 @@ export const MENU: MenuGroup[] = [
     id: 'dashboard',
     label: 'Tableau de bord',
     items: [
-      { label: 'Accueil', path: '/', icon: Home01Icon },
+      { label: 'Activité', path: '/', icon: Activity01Icon },
+      { label: 'Vue d’ensemble', path: '/dashboard', icon: Home01Icon },
     ],
   },
   {
@@ -89,6 +93,9 @@ export const MENU: MenuGroup[] = [
       { label: 'Boutique', path: '/products', icon: PackageIcon },
       { label: 'Tombola', path: '/tombola', icon: Ticket01Icon },
       { label: 'Impact Challenge', path: '/impact-challenges', icon: ChampionIcon },
+      { label: 'SBC Impact Challenge', path: '/sbc-impact', icon: Award01Icon },
+      { label: 'Tombola SBC Impact', path: '/sbc-impact/tombola', icon: Ticket01Icon },
+      { label: 'Vitrine SBC Impact', path: '/sbc-impact/vitrine', icon: StarIcon },
       { label: 'SBC Love', path: '/sbclove', icon: FavouriteIcon },
     ],
   },
@@ -123,11 +130,13 @@ export const MENU: MenuGroup[] = [
     id: 'financial',
     label: 'Finances',
     items: [
+      { label: 'Paiements (conversion)', path: '/paiements', icon: ChartIncreaseIcon },
       { label: 'Transactions', path: '/transactions', icon: Invoice01Icon },
       { label: 'Transactions des comptes', path: '/account-transactions', icon: Wallet01Icon },
       { label: 'Retraits à valider', path: '/withdrawals/approvals', icon: CheckListIcon },
       { label: 'Historique des retraits', path: '/withdrawals/history', icon: Clock01Icon },
       { label: 'Analyse membres', path: '/user-analytics', icon: Analytics01Icon },
+      { label: 'Comptes dormants', path: '/comptes-dormants', icon: Moon02Icon },
     ],
   },
   {
@@ -178,7 +187,7 @@ export function menuFor(permissions: Permissions | null): MenuGroup[] {
 export function activePathFor(groups: MenuGroup[], pathname: string): string | undefined {
   return groups
     .flatMap(g => g.items)
-    .filter(i => (i.path === '/' ? pathname === '/' || pathname === '/dashboard' : pathname === i.path || pathname.startsWith(`${i.path}/`)))
+    .filter(i => (i.path === '/' ? pathname === '/' : pathname === i.path || pathname.startsWith(`${i.path}/`)))
     .sort((a, b) => b.path.length - a.path.length)[0]?.path;
 }
 
@@ -200,6 +209,7 @@ const SHORTCUT_PATHS = [
   '/products',
   '/tombola',
   '/impact-challenges',
+  '/sbc-impact',
   '/sbclove',
   '/ads-network',
   '/relance/dashboard',

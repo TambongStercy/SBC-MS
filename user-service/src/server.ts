@@ -1,4 +1,5 @@
 import express, { Express, Request, Response, NextFunction } from 'express';
+import { requestClientContext } from './utils/request-client';
 import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
@@ -13,9 +14,25 @@ import { leaderboardBonusScheduler } from './jobs/leaderboard-bonus-scheduler';
 import { canalDeVenteJob } from './jobs/canal-de-vente.job';
 import { subscriptionEndingScheduler } from './jobs/subscription-ending-scheduler';
 import { contactsWebhookJob } from './jobs/contacts-webhook.job';
+import { ledgerCheckJob } from './jobs/ledger-check.job';
+import { conversionRetryJob } from './jobs/conversion-retry.job';
+import { activitySignalsJob } from './jobs/activity-signals.job';
+import { activityRollupJob } from './jobs/activity-rollup.job';
+import { dormancyJob } from './jobs/dormancy.job';
+import { authenticatorAdoptionJob } from './jobs/authenticator-adoption.job';
+import { startSupportCaseOutbox } from './services/clients/support.service.client';
+import { httpMetrics, metricsHandler } from './utils/metrics';
+import './utils/mongo-metrics';
+import cron from 'node-cron';
+import { timeJob } from './utils/metrics';
+import { startPayoutSeal } from './services/payout-seal.service';
 
 // Create Express server
 const app: Express = express();
+
+// Metrics (Security plan item 10): every request timed by route pattern; /metrics behind METRICS_TOKEN.
+app.use(httpMetrics);
+app.get('/metrics', (req, res) => { void metricsHandler(req, res); });
 const log = logger.getLogger('UserService'); // Create logger instance
 
 
@@ -23,9 +40,9 @@ const log = logger.getLogger('UserService'); // Create logger instance
 app.use(helmet()); // Security headers
 app.use(cors()); // Cross-origin resource sharing
 app.use(express.json()); // Parse JSON request body
+app.use(requestClientContext); // X-SBC-Client for the payment intents created by this request (Phase 10)
 app.use(express.urlencoded({ extended: true })); // Parse URL-encoded request body
 
-console.log('MongoDB URI:', config.mongodb.uri);
 
 // --- Trust Proxy ---
 // This is important for accurately getting req.ip behind a reverse proxy (like Nginx).
@@ -73,6 +90,8 @@ app.use((err: any, req: Request, res: Response, next: NextFunction) => {
     res.status(statusCode).json({
         success: false,
         message,
+        // a machine-readable reason the app acts on (e.g. AUTHENTICATOR_CODE_REQUIRED)
+        ...(typeof err.code === 'string' && /^[A-Z_]{3,40}$/.test(err.code) ? { code: err.code } : {}),
         error: config.nodeEnv === 'development' ? err.stack : undefined
     });
 });
@@ -94,6 +113,15 @@ async function startServer() {
         canalDeVenteJob.start();
         subscriptionEndingScheduler.start();
         contactsWebhookJob.start();
+        ledgerCheckJob.start(); // nightly wallet ledger check (read-only, opens ledger_mismatch cases)
+        conversionRetryJob.start(); // finishes conversions whose credit leg did not land
+        activitySignalsJob.start();
+        activityRollupJob.start();
+        dormancyJob.start(); // Security plan Phase 7: dormant accounts (nightly 03:45 Douala)
+        authenticatorAdoptionJob.start(); // Security plan Phase 3: daily adoption among members above 5,000 F
+        // Security plan Phase 5: cases opened while support was down are sent again.
+        startSupportCaseOutbox();
+        startPayoutSeal(cron, timeJob); // payout destination changed outside the app → freeze + case
 
         // Build the first leaderboard snapshot now, so the first visitor after
         // a deploy is not the one who pays for the cold aggregation.
@@ -116,6 +144,12 @@ async function startServer() {
             canalDeVenteJob.stop();
             subscriptionEndingScheduler.stop();
             contactsWebhookJob.stop();
+            ledgerCheckJob.stop();
+            conversionRetryJob.stop();
+            activitySignalsJob.stop();
+            activityRollupJob.stop();
+            dormancyJob.stop();
+            authenticatorAdoptionJob.stop();
             process.exit(0);
         };
 

@@ -1,4 +1,7 @@
 import axios from 'axios';
+import { attachSigning } from '../lib/signAxios';
+import { adoptSignInKey, prepareSignInKey } from '../lib/requestSigning';
+import { takeRobotAnswer } from '../lib/robotCheck';
 import type { Permissions } from '../lib/permissions';
 
 // Define PaginationOptions locally
@@ -138,6 +141,9 @@ const apiClient = axios.create({
     },
 });
 
+// Security plan Phase 9: registered first so it runs after the token interceptor below.
+attachSigning(apiClient);
+
 // Interceptor to add Auth token
 apiClient.interceptors.request.use((config) => {
     const token = localStorage.getItem('adminToken'); // Simple token storage, context is better
@@ -157,35 +163,69 @@ interface RawApiResponse<T> {
     message?: string;
 }
 
-/** Step one of the admin login: the password was right and a code was emailed. */
-export interface AdminLoginChallenge {
-    otpRequired: true;
-    userId: string;
-    otpSent: boolean;
-    otpRetryAfterSeconds: number;
+/**
+ * Admin sign-in, like the support desk (user-service admin-auth.service):
+ * password, then the authenticator app. The very first time, a code is emailed
+ * and the authenticator is set up (QR code), then 10 backup codes are shown.
+ */
+export type AdminLoginStep =
+    | { step: 'totp'; challengeId: string }
+    | { step: 'email'; challengeId: string; codeSent?: boolean; retryAfterSeconds?: number };
+
+export interface AdminEnrolment { otpauthUrl: string; qrDataUrl: string; secret: string }
+
+export interface AdminSignedIn extends AdminLoginResponse {
+    sessionId: string;
+    expiresAt: string;
+    /** Only right after setting up the authenticator: shown once. */
+    backupCodes?: string[];
+    backupCodesRemaining?: number;
 }
 
-const postLoginStep = async <T>(path: string, body: Record<string, string>): Promise<T> => {
+const postLoginStep = async <T>(path: string, body: Record<string, string>, headers?: Record<string, string>): Promise<T> => {
     try {
-        const response = await apiClient.post<RawApiResponse<T>>(path, body);
+        const response = await apiClient.post<RawApiResponse<T>>(path, body, headers ? { headers } : undefined);
         if (response.data && response.data.success === true && response.data.data) {
+            // Security plan Phase 9: the key made for this sign-in now signs this token's requests.
+            const token = (response.data.data as { token?: unknown }).token;
+            if (typeof token === 'string' && token) await adoptSignInKey(token);
             return response.data.data;
         }
-        throw new Error(response.data?.message || 'Login failed: invalid response from server.');
+        throw new Error(response.data?.message || 'La connexion a échoué.');
     } catch (error) {
         if (axios.isAxiosError(error) && error.response) {
-            throw new Error(error.response.data?.message || 'Admin login failed');
+            throw new Error(error.response.data?.message || 'La connexion a échoué.');
         }
         if (error instanceof Error) throw error;
-        throw new Error('Admin login failed due to an unknown error.');
+        throw new Error('La connexion a échoué.');
     }
 };
 
-export const loginAdmin = (credentials: { email: string; password: string }): Promise<AdminLoginChallenge> =>
-    postLoginStep<AdminLoginChallenge>('/users/admin/login', credentials);
+/** The password step carries the anti-robot answer (ALTCHA, solved while the admin types). */
+export const loginAdmin = async (credentials: { email: string; password: string }): Promise<AdminLoginStep> => {
+    const answer = await takeRobotAnswer().catch(() => null);
+    return postLoginStep<AdminLoginStep>('/users/admin/login', credentials, answer ? { 'X-SBC-Altcha': answer } : undefined);
+};
 
-export const verifyAdminLoginOtp = (userId: string, otpCode: string): Promise<AdminLoginResponse> =>
-    postLoginStep<AdminLoginResponse>('/users/admin/login/verify-otp', { userId, otpCode });
+/** First sign-in only: the code emailed to the account. */
+export const verifyAdminEmailCode = (challengeId: string, code: string): Promise<{ step: 'enroll'; challengeId: string }> =>
+    postLoginStep('/users/admin/login/email-code', { challengeId, code });
+
+export const startAdminEnrolment = (challengeId: string): Promise<AdminEnrolment> =>
+    postLoginStep('/users/admin/login/enroll/start', { challengeId });
+
+/** The steps that issue the token also carry this browser's new signing key (Security plan Phase 9). */
+const withKey = async (body: Record<string, string>) => {
+    const devicePublicKey = await prepareSignInKey().catch(() => null);
+    return devicePublicKey ? { ...body, devicePublicKey } : body;
+};
+
+export const confirmAdminEnrolment = async (challengeId: string, code: string): Promise<AdminSignedIn> =>
+    postLoginStep('/users/admin/login/enroll/confirm', await withKey({ challengeId, code }));
+
+/** The authenticator's 6 digits, or one backup code. */
+export const completeAdminTotp = async (challengeId: string, answer: { code: string } | { backupCode: string }): Promise<AdminSignedIn> =>
+    postLoginStep('/users/admin/login/totp', await withKey({ challengeId, ...answer }));
 
 export const listUsers = async (
     filters: AdminUserListFilters = {},

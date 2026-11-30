@@ -78,6 +78,21 @@ export function getMoneyFusionPayinCurrency(countryCode: string): string | undef
     return MF_PAYIN_CURRENCY[countryCode.toUpperCase()];
 }
 
+/**
+ * What the payer paid for a MoneyFusion payin, in the unit we sent totalPrice in.
+ * MoneyFusion's `Montant` is NET of its fee and `frais` is the fee: a 2,150 F
+ * payin answers `Montant: 2085.5, frais: 64.5` (checked on prod 2026-11-22, all
+ * 156 paid payins of 3 days were 97%). Comparing `Montant` alone with the price
+ * would refuse every real payin. Without `frais`, `Montant` alone.
+ */
+export function moneyFusionPayinGross(data: any): number {
+    const num = (v: unknown) => Number(String(v ?? '').replace(/[^\d.]/g, ''));
+    const montant = num(data?.Montant ?? data?.montant);
+    if (!Number.isFinite(montant) || !(montant > 0)) return NaN;
+    const frais = num(data?.frais);
+    return Number.isFinite(frais) && frais > 0 ? Math.round((montant + frais) * 100) / 100 : montant;
+}
+
 // --- Withdraw mode mapping per country ---
 // Keys cover BOTH the long-form storage names (e.g. MTN_MOMO_CMR, ORANGE_CMR — see operatorMaps.ts)
 // AND the short-form aliases (e.g. MTN_CM, ORANGE_CM). The lookup site passes whatever value is
@@ -304,14 +319,27 @@ export class MoneyFusionService {
             }
         } catch (error: any) {
             log.error(`MoneyFusion payment error: ${error.message}`);
-            throw new Error(`MoneyFusion payment failed: ${error.response?.data?.message || error.message}`);
+            // Keep the HTTP status, body and transport code: the failure reason
+            // (utils/payment-failure.ts) is read from them.
+            throw Object.assign(new Error(`MoneyFusion payment failed: ${error.response?.data?.message || error.message}`), {
+                code: error.code,
+                response: error.response ? { status: error.response.status, data: error.response.data } : undefined,
+            });
         }
     }
 
+    /**
+     * The payin's status at MoneyFusion: its `data`, or null when MoneyFusion
+     * answers that it does not know the token. A transport failure THROWS, so
+     * the payin reconciler does not count an unreachable MoneyFusion as an
+     * answer. Until 2026-11-19 this called www.pay.moneyfusion.net, whose TLS
+     * handshake fails, and returned null for it: every MoneyFusion payin was
+     * "asked" and backed off without MoneyFusion ever being reached.
+     */
     async checkPaymentStatus(token: string): Promise<any> {
         try {
             const response = await axios.get(
-                `https://www.pay.moneyfusion.net/paiementNotif/${token}`,
+                `${config.moneyfusion.statusUrl}/${encodeURIComponent(token)}`,
                 { timeout: 15000 }
             );
 
@@ -320,8 +348,9 @@ export class MoneyFusionService {
             }
             return null;
         } catch (error: any) {
+            if (error?.response?.status === 404) return null;
             log.error(`MoneyFusion status check failed for token ${token}: ${error.message}`);
-            return null;
+            throw error;
         }
     }
 

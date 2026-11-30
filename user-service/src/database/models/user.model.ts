@@ -1,5 +1,6 @@
 import { Schema, Document, Types, model, Query } from 'mongoose';
 import bcrypt from 'bcrypt';
+import { payoutSealPlugin } from '../../utils/payout-seal';
 
 // Define User Roles
 export enum UserRole {
@@ -60,9 +61,52 @@ interface IOtp extends Document {
     target?: string;
 }
 
-export type OtpPurpose = 'changeEmail' | 'changePhone';
+/** Codes bound to one change. The support ones are issued by SBC Support (internal contact-change) and confirm only that. */
+export type OtpPurpose = 'verifyEmail' | 'changeEmail' | 'changePhone' | 'changeMomo' | 'changeCrypto' | 'setupAuthenticator' | 'supportChangeEmail' | 'supportChangePhone';
 
 // Interface defining the User document structure (FIELDS ONLY)
+/** Security plan Phase 7. Only accounts holding money get a status; thresholds in config/dormancy.ts. */
+export const DORMANCY_STATUSES = ['active', 'inactive', 'dormant', 'long_dormant'] as const;
+export type DormancyStatus = typeof DORMANCY_STATUSES[number];
+export interface IDormancy {
+    /** Every member sign-in (a date only, kept for account security). */
+    lastSignInAt?: Date;
+    status?: DormancyStatus;
+    /** Latest of: sign-in, token issue, activity signals, IP update, account creation. */
+    lastSeenAt?: Date;
+    /** Which date gave lastSeenAt: 'signin' | 'token' | 'activity' | 'ip' | 'created'. */
+    basis?: string;
+    /** All six balances in XAF (USD at DORMANCY_XAF_PER_USD). */
+    heldXaf?: number;
+    /** Commissions in the last 90 days but no sign-in for 90+ days. */
+    commissionsNoLogin?: boolean;
+    lastCommissionAt?: Date;
+    lastWithdrawalAt?: Date;
+    authenticator?: boolean;
+    fraudFlag?: boolean;
+    computedAt?: Date;
+    runId?: string;
+    checkedAt?: Date;
+    checkedBy?: string;
+    checkedNote?: string;
+    /** First sign-in after being dormant / long_dormant. */
+    reactivatedAt?: Date;
+    reactivatedFrom?: string;
+    /** Withdrawals held until then (DORMANCY_REACTIVATION_HOLD=on). */
+    holdUntil?: Date;
+}
+
+/** An account suspension (services/account-ban.service.ts). */
+export interface IAccountBan {
+    at: Date;
+    reason: 'no_referral_withdrawal' | 'manual';
+    /** 'system:no-referral-rule' or the actor who set it. */
+    by: string;
+    details?: Record<string, unknown> | null;
+    /** The account was already blocked (admin) when the ban was set: lifting the ban keeps it blocked. */
+    blockedBefore?: boolean;
+}
+
 export interface IUser extends Document {
     _id: Types.ObjectId;
     name: string;
@@ -126,7 +170,30 @@ export interface IUser extends Document {
      * number changes (see utils/withdrawal-lock.ts).
      */
     withdrawalsLockedUntil?: Date;
-    withdrawalLockReason?: 'email_change' | 'phone_change';
+    withdrawalLockReason?: 'email_change' | 'phone_change' | 'momo_change' | 'crypto_change' | 'authenticator_reset' | 'authenticator_setup';
+    /** Security plan Phase 5: money frozen by support (withdrawals and transfers), until an approved unfreeze. */
+    frozen?: { at: Date; reason?: string | null; approvalId?: string | null } | null;
+    /**
+     * Account suspended (2026-11-23, services/account-ban.service.ts): set with `blocked: true`.
+     * `no_referral_withdrawal`: a member without any filleul asked for a withdrawal while holding
+     * money the ledger cannot explain. Lifted only by support (« Lever la suspension »), which
+     * moves it into `banHistory`.
+     */
+    ban?: IAccountBan | null;
+    banHistory?: (IAccountBan & { liftedAt: Date; liftedBy: string; liftReason: string })[];
+    /** Security plan Phase 1 (signals), only for members who accepted the policy announcing it. */
+    geo?: {
+        lastCountry?: string;
+        lastCountryAt?: Date;
+        /** Country with the most active days over 30 days (min. 15 distinct days), recomputed nightly. */
+        usualCountry?: string | null;
+        usualShare?: number | null;
+        usualComputedAt?: Date;
+    };
+    lastActiveAt?: Date;
+    lastLoginAt?: Date;
+    /** Security plan Phase 7: dormant accounts (services/dormancy.service.ts). */
+    dormancy?: IDormancy;
     ipAddress?: string;
     ipCity?: string;
     ipRegion?: string;
@@ -137,6 +204,14 @@ export interface IUser extends Document {
     referralCode?: string;
     balance: number;
     usdBalance: number;
+    /**
+     * Part of `balance` held by withdrawals in flight (XAF). Available to spend
+     * = balance - debt - reservedBalance. Only balancereservations moves it
+     * (services/balance-reservation.service.ts).
+     */
+    reservedBalance?: number;
+    /** Same for `usdBalance` (crypto withdrawals). */
+    reservedUsdBalance?: number;
     activationBalance: number; // Dedicated balance for activating referrals' accounts (BEAC compliance)
     // Diffuseur earnings from the WhatsApp status advertising marketplace. Kept
     // separate from `balance` per product decision, and NOT directly withdrawable:
@@ -172,7 +247,7 @@ export interface IUser extends Document {
 const otpSchema = new Schema<IOtp>({
     code: { type: String, required: true },
     expiration: { type: Date, required: true },
-    purpose: { type: String, enum: ['changeEmail', 'changePhone'] },
+    purpose: { type: String, enum: ['verifyEmail', 'changeEmail', 'changePhone', 'changeMomo', 'changeCrypto', 'setupAuthenticator', 'supportChangeEmail', 'supportChangePhone'] },
     target: { type: String },
 }, { _id: false });
 
@@ -243,7 +318,62 @@ const UserSchema = new Schema<IUser>(
         otps: [otpSchema],
         otpSendLog: { type: [Date], default: undefined },
         withdrawalsLockedUntil: { type: Date },
-        withdrawalLockReason: { type: String, enum: ['email_change', 'phone_change'] },
+        withdrawalLockReason: { type: String, enum: ['email_change', 'phone_change', 'momo_change', 'crypto_change', 'authenticator_reset', 'authenticator_setup'] },
+        frozen: {
+            // `by: 'payout_seal'` when frozen automatically by a broken payout seal (services/payout-seal.service.ts).
+            type: new Schema({ at: { type: Date, required: true }, reason: { type: String }, approvalId: { type: String }, by: { type: String } }, { _id: false }),
+            default: undefined,
+        },
+        ban: {
+            type: new Schema({
+                at: { type: Date, required: true },
+                reason: { type: String, enum: ['no_referral_withdrawal', 'manual'], required: true },
+                by: { type: String, required: true },
+                details: { type: Schema.Types.Mixed },
+                blockedBefore: { type: Boolean },
+            }, { _id: false }),
+            default: undefined,
+        },
+        banHistory: {
+            type: [new Schema({
+                at: { type: Date }, reason: { type: String }, by: { type: String }, details: { type: Schema.Types.Mixed },
+                blockedBefore: { type: Boolean }, liftedAt: { type: Date }, liftedBy: { type: String }, liftReason: { type: String },
+            }, { _id: false })],
+            default: undefined,
+        },
+        geo: {
+            lastCountry: { type: String },
+            lastCountryAt: { type: Date },
+            usualCountry: { type: String, default: undefined },
+            usualShare: { type: Number, default: undefined },
+            usualComputedAt: { type: Date },
+        },
+        lastActiveAt: { type: Date, index: true },
+        lastLoginAt: { type: Date },
+        dormancy: {
+            type: {
+                _id: false,
+                lastSignInAt: { type: Date },
+                status: { type: String, enum: DORMANCY_STATUSES },
+                lastSeenAt: { type: Date },
+                basis: { type: String },
+                heldXaf: { type: Number },
+                commissionsNoLogin: { type: Boolean },
+                lastCommissionAt: { type: Date },
+                lastWithdrawalAt: { type: Date },
+                authenticator: { type: Boolean },
+                fraudFlag: { type: Boolean },
+                computedAt: { type: Date },
+                runId: { type: String },
+                checkedAt: { type: Date },
+                checkedBy: { type: String },
+                checkedNote: { type: String, maxlength: 500 },
+                reactivatedAt: { type: Date },
+                reactivatedFrom: { type: String },
+                holdUntil: { type: Date },
+            },
+            default: undefined,
+        },
         ipAddress: { type: String },
         ipCity: { type: String, index: true },
         ipRegion: { type: String },
@@ -254,6 +384,10 @@ const UserSchema = new Schema<IUser>(
         referralCode: { type: String, unique: true, sparse: true, index: true, lowercase: true },
         balance: { type: Number, default: 0, required: true },
         usdBalance: { type: Number, default: 0, required: true },
+        // Withdrawal reservations (see IUser). No default backfill is needed:
+        // every reader uses $ifNull / ?? 0.
+        reservedBalance: { type: Number, default: 0 },
+        reservedUsdBalance: { type: Number, default: 0 },
         activationBalance: { type: Number, default: 0, required: true }, // For sponsoring referral activations (BEAC compliance)
         advertisingBalance: { type: Number, default: 0, required: true, min: 0 },
         eventOrganizerBalance: { type: Number, default: 0, required: true, min: 0 }, // SBC Event organizer earnings. Mongoose default handles backfill.
@@ -488,6 +622,21 @@ UserSchema.pre('updateOne', softDeleteMiddleware); // Be careful with updateOne
 
 
 // --- Model Export ---
+// Security plan Phase 7: the « Comptes dormants » list (status [+ country], biggest first, cursor).
+UserSchema.index(
+    { 'dormancy.status': 1, country: 1, 'dormancy.heldXaf': -1, _id: -1 },
+    { name: 'dormancy_list', partialFilterExpression: { 'dormancy.status': { $exists: true } } },
+);
+UserSchema.index(
+    { 'dormancy.status': 1, 'dormancy.heldXaf': -1, _id: -1 },
+    { name: 'dormancy_list_all', partialFilterExpression: { 'dormancy.status': { $exists: true } } },
+);
+
+// Payout seal (utils/payout-seal.ts): every write of the MoMo / crypto destination through this model
+// reseals it; a change made directly in the database is caught before the next withdrawal.
+UserSchema.add({ payoutSeal: { type: Schema.Types.Mixed, select: false, default: undefined } } as any);
+UserSchema.plugin(payoutSealPlugin);
+
 const UserModel = model<IUser>('User', UserSchema);
 
 export default UserModel; 

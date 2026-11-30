@@ -59,13 +59,13 @@ export const MODULE_INFO: Record<AdminModule, ModuleInfo> = {
   members: { label: 'Membres', description: 'Liste et fiche des membres, blocage, abonnements.' },
   partners: { label: 'Partenaires', description: 'Partenaires et leurs packs.' },
   leaderboard: { label: 'Classement', description: 'Classement des membres et bonus du classement.' },
-  finance: { label: 'Transactions', description: 'Transactions, transactions des comptes, analyse membres, ajustements de solde.' },
+  finance: { label: 'Transactions', description: 'Transactions, transactions des comptes, analyse membres, comptes dormants, ajustements de solde.' },
   payments: { label: 'Paiements', description: 'Récupération de paiements, problèmes fournisseurs, soldes des passerelles.' },
   withdrawals: { label: 'Retraits', description: 'Retraits à valider et historique des retraits.' },
   payouts: { label: 'Paiements directs', description: 'Envois d’argent depuis le compte SBC.' },
   boutique: { label: 'Boutique', description: 'Produits et ventes flash.' },
   tombola: { label: 'Tombola', description: 'Tombolas mensuelles, tickets et tirages.' },
-  impactChallenge: { label: 'Impact Challenge', description: 'Challenges, entrepreneurs et votes.' },
+  impactChallenge: { label: 'Impact Challenge', description: 'Challenges mensuels, entrepreneurs et votes ; SBC Impact Challenge (éditions, candidats).' },
   sbclove: { label: 'SBC Love', description: 'Profils, signalements et modération de SBC Love.' },
   ads: { label: 'SBC Ads Network', description: 'Tableau de bord, validation des campagnes, diffuseurs (sans les vérifications vidéo).' },
   adsProofs: { label: 'Vérifications vidéo', description: 'Preuves vidéo des diffuseurs à vérifier.' },
@@ -105,12 +105,12 @@ const PATH_RULES: { pattern: RegExp; module: AdminModule }[] = [
   { pattern: /^\/(dashboard)?$/, module: 'dashboard' },
   { pattern: /^\/(users|userpage)(\/|$)/, module: 'members' },
   { pattern: /^\/partners(\/|$)/, module: 'partners' },
-  { pattern: /^\/(transactions|account-transactions|user-analytics)(\/|$)/, module: 'finance' },
-  { pattern: /^\/(fix-[^/]+|manual-payment-recovery)(\/|$)/, module: 'payments' },
+  { pattern: /^\/(transactions|account-transactions|user-analytics|comptes-dormants)(\/|$)/, module: 'finance' },
+  { pattern: /^\/(fix-[^/]+|manual-payment-recovery|paiements)(\/|$)/, module: 'payments' },
   { pattern: /^\/withdrawals(\/|$)/, module: 'withdrawals' },
   { pattern: /^\/products(\/|$)/, module: 'boutique' },
   { pattern: /^\/tombola(\/|$)/, module: 'tombola' },
-  { pattern: /^\/impact-challenges(\/|$)/, module: 'impactChallenge' },
+  { pattern: /^\/(impact-challenges|sbc-impact)(\/|$)/, module: 'impactChallenge' },
   { pattern: /^\/sbclove(\/|$)/, module: 'sbclove' },
   { pattern: /^\/ads-network\/manual-verifications(\/|$)/, module: 'adsProofs' },
   { pattern: /^\/ads-network(\/|$)/, module: 'ads' },
@@ -123,7 +123,7 @@ const PATH_RULES: { pattern: RegExp; module: AdminModule }[] = [
 ];
 
 /** Screens every signed-in account may open, whatever its rights. */
-const OPEN_PATHS = new Set(['/logout']);
+const OPEN_PATHS = new Set(['/logout', '/securite']);
 
 /** The module a screen belongs to, or null when the path is not mapped. */
 export function moduleForPath(pathname: string): AdminModule | null {

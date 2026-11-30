@@ -7,12 +7,25 @@ import config from './config';
 import logger from './utils/logger';
 import { errorHandler } from './api/middleware/error.middleware';
 import { adminAllowlist } from './api/middleware/admin-allowlist.middleware';
+import { activitySignals, startSignalsFlush } from './api/middleware/activity-signals.middleware';
+import { ipGeo } from './api/middleware/ip-geo.middleware';
+import { ipGeoStats, startIpGeo } from './services/ip-geo';
+import { browserChecks, startBrowserChecksFlush } from './api/middleware/browser-checks.middleware';
+import { altchaChallenge, robotCheck, startRobotChecksFlush, torSignal } from './api/middleware/robot-check.middleware';
+import { httpMetrics, metricsHandler } from './utils/metrics';
+import { cookieSession, startCookieSessionLog } from './api/middleware/cookie-session.middleware';
+import './utils/host-metrics';
+import './utils/backup-metrics';
 
 // Initialize logger
 const log = logger.getLogger('Server');
 
 // Create Express app
 const app = express();
+
+// Metrics (Security plan item 10): every request timed by route pattern; /metrics behind METRICS_TOKEN.
+app.use(httpMetrics);
+app.get('/metrics', (req, res) => { void metricsHandler(req, res); });
 
 // Initial Middleware (Security, CORS, Logging)
 app.use(helmet());
@@ -21,10 +34,42 @@ app.use(cors({
   methods: config.cors.methods,
   allowedHeaders: config.cors.allowedHeaders
 }));
-app.use(morgan('combined'));
+// Behind Cloudflare and nginx, req.ip is the proxy. Log the visitor's address as
+// Cloudflare reports it, next to the direct peer (a request that skipped Cloudflare
+// shows no cf= value). Used for logs only, never to grant or refuse anything.
+morgan.token('client-ip', (req) => {
+  const cf = req.headers['cf-connecting-ip'];
+  return `cf=${typeof cf === 'string' ? cf : '-'} peer=${req.socket.remoteAddress ?? '-'}`;
+});
+app.use(morgan(':client-ip - :remote-user [:date[clf]] ":method :url HTTP/:http-version" :status :res[content-length] ":referrer" ":user-agent"'));
+
+// Security plan Phase 9: a member session cookie becomes the Authorization header (and its
+// mutations need the CSRF header), before anything reads that header.
+app.use(cookieSession);
+startCookieSessionLog();
 
 // Before any proxy: admin paths need an allow-listed admin (see the middleware).
 app.use(adminAllowlist);
+
+// Country (when Cloudflare gave none) and network of the visitor, from the free IP files
+// (services/ip-geo.ts; off until IPGEO_DIR holds them). Before everything that reads them.
+startIpGeo();
+app.use(ipGeo);
+
+// Security plan Phase 1: per-member country/device/activity counts (off unless ACTIVITY_SIGNALS_ENABLED=true).
+app.use(activitySignals);
+startSignalsFlush();
+
+// Security plan Phase 9: signed-request / browser checks, log-only (off unless BROWSER_CHECKS=log).
+app.use(browserChecks);
+startBrowserChecksFlush();
+
+// Phase 9 rule 3: anti-robot check (ALTCHA, self-hosted) on the sensitive actions
+// (off unless ROBOT_CHECK=log|enforce and ALTCHA_HMAC_KEY is set).
+app.get('/api/altcha/challenge', altchaChallenge);
+app.use(torSignal); // Phase 4: protected actions through Tor → fraud engine
+app.use(robotCheck);
+startRobotChecksFlush();
 
 // Health check endpoint
 app.get('/health', (req, res) => {
@@ -36,8 +81,10 @@ app.get('/health', (req, res) => {
       notificationService: config.services.notificationServiceUrl,
       paymentService: config.services.paymentServiceUrl,
       productService: config.services.productServiceUrl,
-      chatService: config.services.chatServiceUrl
-    }
+      chatService: config.services.chatServiceUrl,
+      supportService: config.services.supportServiceUrl
+    },
+    ipGeo: { loaded: ipGeoStats.loaded, loadedAt: ipGeoStats.loadedAt, rows: ipGeoStats.rows, lastError: ipGeoStats.lastError }
   });
 });
 
@@ -306,6 +353,19 @@ app.use('/api/tickets', proxy(config.services.eventServiceUrl, {
   parseReqBody: false, // event posters upload as multipart
   proxyReqPathResolver: (req) => {
     log.debug(`Proxying ${req.method} ${req.originalUrl} to event service`);
+    return req.originalUrl;
+  }
+}));
+
+// SBC Support: agent desk (/api/support/desk/*, its own session cookies, CSRF
+// header and TOTP; deliberately not in admin-routes.ts), member help
+// (/api/support/me/*) and internal routes. Path kept; cookies and the
+// x-csrf-token / x-reauth-token headers pass through untouched; multipart
+// attachments stream.
+app.use('/api/support', proxy(config.services.supportServiceUrl, {
+  parseReqBody: false,
+  proxyReqPathResolver: (req) => {
+    log.debug(`Proxying ${req.method} ${req.originalUrl} to support service`);
     return req.originalUrl;
   }
 }));

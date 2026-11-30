@@ -1,4 +1,7 @@
+import { bindSessionKey, ingestBrowserChecks, ingestRobotChecks, sessionKeyFor } from '../../services/session-keys.service';
+import { stepUp as adminStepUp } from '../../services/admin-auth.service';
 import { adminAccessController } from '../controllers/admin-access.controller';
+import { supportController } from '../controllers/support.controller';
 import { Router, Request, Response, NextFunction } from 'express';
 import {
     userController
@@ -12,8 +15,16 @@ import { ensureCanalLink } from '../../services/canal-de-vente.service';
 import { getExtraNumbers, initiateExtraNumberPurchase, addExtraNumber, removeExtraNumber, setFeaturedNumber, getSalesPage } from '../../services/products.service';
 import { recordConsents, exportUserData, deleteOwnAccount } from '../../services/privacy.service';
 import logger from '../../utils/logger'; // Import logger
+import { endCookieSession, openCookieSession, publicKeyOfToken, refreshCookieSession, sessionCookiesOn, setSessionPublicKey, wantsCookieSession } from '../../services/member-session.service';
+import UserModel from '../../database/models/user.model';
 import { uploadAvatar } from '../middleware/upload.middleware'; // Corrected import path
 import { strictLimiter, mediumLimiter, generalLimiter, uploadLimiter } from '../middleware/rate-limit.middleware'; // Import limiters
+import { getActivityBoard, getActivityList } from '../controllers/activity.controller';
+import { blnkEnabled } from '../../services/blnk/blnk.client';
+import { tripleCheck } from '../../services/blnk/blnk-sync.service';
+import { isWalletCurrency } from '../../database/models/wallet-movement.model';
+import { BanError, bannedBody, isBanned, unbanAccount, withdrawalBanCheck } from '../../services/account-ban.service';
+import { getImpactInvitations, getImpactMembers } from '../controllers/impact.controller';
 
 const router = Router();
 const log = logger.getLogger('UserRoutes'); // Create logger instance
@@ -56,6 +67,94 @@ serviceRouter.post('/:userId/withdrawal/success', (req, res) => userController.p
 
 // Withdrawals blocked after an email/phone change (payment-service checks it before every payout)
 serviceRouter.get('/:userId/withdrawal-lock', (req, res) => userController.getWithdrawalLock(req, res));
+// Security plan Phase 2: A (users.balance), B (opening + movements), C (Blnk) for the withdrawal pre-check.
+serviceRouter.get('/:userId/ledger-check', async (req, res) => {
+    if (!/^[a-f0-9]{24}$/i.test(req.params.userId)) { res.status(400).json({ success: false, message: 'userId is invalid.' }); return; }
+    // XAF (default), USD, or one of the extra balances: ACTIVATION, ADVERTISING, EVENT_ORGANIZER, SBC_LIVE.
+    const q = String(req.query.currency || 'XAF').toUpperCase();
+    if (!isWalletCurrency(q)) { res.status(400).json({ success: false, message: 'currency is invalid.' }); return; }
+    const currency = q;
+    if (!blnkEnabled()) { res.status(200).json({ success: true, data: { enabled: false } }); return; }
+    try {
+        res.status(200).json({ success: true, data: { enabled: true, ...(await tripleCheck(req.params.userId, currency)) } });
+    } catch (err: any) {
+        // Blnk unreachable: the caller decides (enforce mode refuses the payout).
+        res.status(503).json({ success: false, code: 'LEDGER_UNAVAILABLE', message: err?.message ?? 'Blnk unavailable' });
+    }
+});
+// Account suspension (2026-11-23, services/account-ban.service.ts). payment-service asks before every
+// member withdrawal: a member without filleuls holding unexplained money is banned (NO_REFERRAL_BAN).
+serviceRouter.post('/:userId/withdrawal-ban-check', async (req: Request, res: Response) => {
+    if (!/^[a-f0-9]{24}$/i.test(req.params.userId)) { res.status(400).json({ success: false, message: 'userId is invalid.' }); return; }
+    try {
+        const b = req.body ?? {};
+        const data = await withdrawalBanCheck(req.params.userId, { amount: b.amount, currency: b.currency, transactionId: b.transactionId, dryRun: b.dryRun === true });
+        if (!data) { res.status(404).json({ success: false, code: 'USER_NOT_FOUND', message: 'User not found' }); return; }
+        res.status(200).json({ success: true, data });
+    } catch (err: any) {
+        log.error(`Withdrawal ban check failed for ${req.params.userId}: ${err?.message ?? err}`);
+        res.status(500).json({ success: false, message: 'Ban check failed' });
+    }
+});
+// Support « Lever la suspension » (members.unban + reauth in the desk): { by, reason }.
+serviceRouter.post('/:userId/unban', async (req: Request, res: Response) => {
+    if (!/^[a-f0-9]{24}$/i.test(req.params.userId)) { res.status(400).json({ success: false, code: 'INVALID_INPUT', message: 'userId is invalid.' }); return; }
+    try {
+        res.status(200).json({ success: true, data: await unbanAccount(req.params.userId, { by: req.body?.by, reason: req.body?.reason }) });
+    } catch (err: any) {
+        if (err instanceof BanError) { res.status(err.statusCode).json({ success: false, code: err.code, message: err.message }); return; }
+        log.error(`Unban failed for ${req.params.userId}: ${err?.message ?? err}`);
+        res.status(500).json({ success: false, code: 'INTERNAL_ERROR', message: 'Unban failed' });
+    }
+});
+// Security plan Phase 1: aggregated request signals from the gateway.
+serviceRouter.post('/activity/batch', (req, res) => userController.ingestActivityBatch(req, res));
+// Security plan Phase 9 (browser-only access): session keys and log-only check counts, for the gateway.
+serviceRouter.get('/session-keys/:tokenHash', async (req: Request, res: Response) => {
+    try {
+        const k = await sessionKeyFor(req.params.tokenHash);
+        if (!k) { res.status(404).json({ success: false, message: 'No key' }); return; }
+        res.json({ success: true, data: k });
+    } catch (err: any) {
+        logger.getLogger('SessionKeys').error(`Session key lookup failed: ${err?.message ?? err}`);
+        res.status(500).json({ success: false, message: 'Lookup failed' });
+    }
+});
+// Security plan Phase 3 item 6: an admin's own authenticator code before a money action (payment-service).
+serviceRouter.post('/admin-step-up', async (req: Request, res: Response) => {
+    try {
+        const b = req.body ?? {};
+        const data = await adminStepUp({ userId: b.userId, sid: b.sid, code: b.code, backupCode: b.backupCode, action: b.action },
+            { ip: String(b.ip || '').slice(0, 64), userAgent: String(b.userAgent || '').slice(0, 300) });
+        res.json({ success: true, data });
+    } catch (err: any) {
+        const status = Number(err?.statusCode) || 500;
+        if (status >= 500) logger.getLogger('AdminStepUp').error(`Admin step-up failed: ${err?.message ?? err}`);
+        res.status(status).json({ success: false, message: status >= 500 ? 'Vérification indisponible' : err.message, code: err?.code });
+    }
+});
+serviceRouter.post('/browser-checks/batch', async (req: Request, res: Response) => {
+    try {
+        res.json({ success: true, data: await ingestBrowserChecks(req.body?.rows) });
+    } catch (err: any) {
+        logger.getLogger('SessionKeys').error(`Browser checks batch failed: ${err?.message ?? err}`);
+        res.status(500).json({ success: false, message: 'Batch failed' });
+    }
+});
+serviceRouter.post('/robot-checks/batch', async (req: Request, res: Response) => {
+    try {
+        res.json({ success: true, data: await ingestRobotChecks(req.body?.rows) });
+    } catch (err: any) {
+        logger.getLogger('SessionKeys').error(`Robot checks batch failed: ${err?.message ?? err}`);
+        res.status(500).json({ success: false, message: 'Batch failed' });
+    }
+});
+// Security plan Phase 11: the support desk reads the same activity figures (filtered to the agent's countries).
+serviceRouter.get('/activity/board', getActivityBoard);
+serviceRouter.get('/activity/list', getActivityList);
+// Member authenticator (Security plan Phase 3): payment-service checks it before a withdrawal.
+serviceRouter.get('/:userId/authenticator', (req, res) => userController.internalAuthenticatorStatus(req, res));
+serviceRouter.post('/:userId/authenticator/verify', (req, res) => userController.internalVerifyAuthenticator(req, res));
 // Gateway: per-module admin rights of a staff account (config/admin-modules.ts).
 serviceRouter.get('/:userId/admin-access', (req, res) => adminAccessController.getInternalAccess(req, res));
 
@@ -70,6 +169,16 @@ serviceRouter.post('/batch-details', (req, res) => userController.getUsersDetail
 
 // Internal route to get the SBCLOVE demographic subset for one or more users
 serviceRouter.post('/sbclove-details', (req, res) => userController.getSbcloveDetailsByIds(req, res));
+
+// SBC Support (docs/support/CONTRACT.md §2.1): member card, search, contact change.
+serviceRouter.post('/support-details', (req, res) => supportController.details(req, res));
+serviceRouter.post('/support-search', (req, res) => supportController.search(req, res));
+serviceRouter.post('/support/contact-change', (req, res) => supportController.contactChange(req, res));
+// Security plan Phase 5: actions approved in support, and the conflict-of-interest check.
+serviceRouter.post('/support/related', (req, res) => supportController.related(req, res));
+serviceRouter.post('/support/authenticator-reset', (req, res) => supportController.authenticatorReset(req, res));
+serviceRouter.post('/support/freeze', (req, res) => supportController.freeze(req, res));
+serviceRouter.post('/support/momo-change', (req, res) => supportController.momoChange(req, res));
 // SBC Event: resolve an invited team member / juror from an email or phone (masked projection)
 serviceRouter.post('/event-member-lookup', (req, res) => userController.lookupEventMember(req, res));
 // SBCLOVE admin search: which of the given members match a name/email/phone/city term
@@ -88,6 +197,10 @@ serviceRouter.post('/advertising-details', (req, res) => userController.getAdver
 
 // Internal route to get the SBC Event ticket-holder subset (event-service).
 serviceRouter.post('/event-details', (req, res) => userController.getEventDetailsByIds(req, res));
+
+// SBC Impact Challenge (event-service): qualification counter and candidate profile subset.
+serviceRouter.post('/impact/invitations', getImpactInvitations);
+serviceRouter.post('/impact/members', getImpactMembers);
 
 // Internal route to search user IDs by name/email/phone
 serviceRouter.get('/search-ids', (req, res, next) => userController.findUserIdsBySearchTerm(req, res, next));
@@ -136,6 +249,25 @@ router.post('/request-password-reset-otp', mediumLimiter, (req, res, next) => us
 router.post('/verify-password-reset-otp', strictLimiter, (req, res, next) => userController.verifyPasswordResetOtp(req, res, next));
 // COMPLETE Password Reset (Public, rate limited)
 router.post('/reset-password', strictLimiter, (req, res, next) => userController.resetPassword(req, res, next));
+
+// Security plan Phase 9: cookie sessions (SESSION_COOKIES=on). Refresh and logout are read from
+// the refresh cookie, so they work after the short access token has expired.
+router.post('/session/refresh', generalLimiter, async (req: Request, res: Response) => {
+    if (!sessionCookiesOn()) { res.status(404).json({ success: false, message: 'Not found' }); return; }
+    try {
+        const outcome = await refreshCookieSession(req, res);
+        if (outcome === 'refreshed' || outcome === 'grace') { res.status(200).json({ success: true, data: { session: 'cookie' } }); return; }
+        if (outcome === 'banned') { res.status(403).json(bannedBody()); return; }
+        res.status(401).json({ success: false, code: 'SESSION_ENDED', message: 'Session expirée. Reconnectez-vous.' });
+    } catch (err: any) {
+        log.error(`Session refresh failed: ${err?.message ?? err}`);
+        res.status(503).json({ success: false, message: 'Réessayez dans un instant.' });
+    }
+});
+router.post('/session/logout', generalLimiter, async (req: Request, res: Response) => {
+    try { await endCookieSession(req, res, null); } catch (err: any) { log.warn(`Session logout: ${err?.message ?? err}`); }
+    res.status(200).json({ success: true });
+});
 
 // Get user information by affiliation code
 router.get('/get-affiliation', (req, res) => userController.getAffiliation(req, res));
@@ -191,6 +323,44 @@ router.put('/me/extra-numbers/featured', extraNumbers((userId, req) => setFeatur
 router.get('/me/canal-de-vente', extraNumbers(async userId => ({ link: await ensureCanalLink(userId) })));
 
 // --- Data protection (APDP Benin, deliberation 2026-523): consent, download, erasure ---
+// Security plan Phase 9: a token issued before signing existed gets its browser key once (first binding wins).
+router.post('/me/session-key', async (req: Request, res: Response) => {
+    const userId = (req as AuthenticatedRequest).user?.userId;
+    const auth = req.header('authorization') || '';
+    if (!userId || !auth.startsWith('Bearer ')) { res.status(401).json({ success: false, message: 'Unauthorized' }); return; }
+    try {
+        // A cookie session keeps the key for every later access token too.
+        const sid = ((req as AuthenticatedRequest).user as any)?.sid;
+        if (sid && !(await setSessionPublicKey(String(sid), userId, req.body?.publicKey))) {
+            res.status(409).json({ success: false, data: { status: 'exists' } });
+            return;
+        }
+        const r = await bindSessionKey({ token: auth.slice(7), userId, publicKey: req.body?.publicKey, deviceId: req.header('x-sbc-device'), late: true });
+        res.status(r === 'bound' ? 201 : r === 'exists' ? 409 : 400).json({ success: r === 'bound', data: { status: r } });
+    } catch (err: any) {
+        logger.getLogger('SessionKeys').error(`Late session key for ${userId} failed: ${err?.message ?? err}`);
+        res.status(500).json({ success: false, message: 'Une erreur est survenue.' });
+    }
+});
+// Security plan Phase 9: an app still holding a Bearer token in localStorage swaps it for a cookie
+// session (once, at start-up). The browser key bound to that token moves to the session.
+router.post('/session/adopt', async (req: Request, res: Response) => {
+    const u = (req as AuthenticatedRequest).user as any;
+    const auth = req.header('authorization') || '';
+    if (!u?.userId || !auth.startsWith('Bearer ')) { res.status(401).json({ success: false, message: 'Unauthorized' }); return; }
+    if (!wantsCookieSession(req) || u.sid || u.asid) { res.status(200).json({ success: true, data: { session: 'bearer' } }); return; }
+    try {
+        const user = await UserModel.findById(u.userId).select('email role blocked deleted ban').lean();
+        if (isBanned(user as any)) { res.status(403).json(bannedBody()); return; }
+        if (!user || (user as any).blocked || (user as any).deleted) { res.status(401).json({ success: false, message: 'Unauthorized' }); return; }
+        const publicKey = await publicKeyOfToken(auth.slice(7));
+        await openCookieSession(req, res, user as any, { publicKey, origin: 'adopted' });
+        res.status(200).json({ success: true, data: { session: 'cookie', keyKept: !!publicKey } });
+    } catch (err: any) {
+        log.error(`Session adopt for ${u.userId} failed: ${err?.message ?? err}`);
+        res.status(200).json({ success: true, data: { session: 'bearer' } });
+    }
+});
 router.post('/me/consents', extraNumbers((userId, req) => recordConsents(userId, req.body ?? {}, req.ip)));
 router.get('/me/data-export', async (req: Request, res: Response) => {
     const userId = (req as AuthenticatedRequest).user?.userId;
@@ -243,6 +413,11 @@ router.post('/crypto/check-limits', requireActiveSubscription as any, mediumLimi
 // --- Crypto Wallet Management Routes (paywalled) ---
 router.get('/crypto/wallet', requireActiveSubscription as any, (req, res) => userController.getCryptoWallet(req as AuthenticatedRequest, res));
 router.put('/crypto/wallet', requireActiveSubscription as any, mediumLimiter, (req, res) => userController.updateCryptoWallet(req as AuthenticatedRequest, res));
+// Setting or changing the wallet: password + emailed code; replacing one locks withdrawals 48 h.
+// PUT above only accepts the wallet already saved (409 CRYPTO_CHANGE_NEEDS_CODE otherwise).
+router.post('/crypto/wallet/change', requireActiveSubscription as any, mediumLimiter, (req, res) => userController.changeCryptoWallet(req as AuthenticatedRequest, res));
+router.post('/crypto/wallet/request-change', (req, res) => userController.retiredChangeCodeRoute(req as AuthenticatedRequest, res));
+router.post('/crypto/wallet/confirm-change', (req, res) => userController.retiredChangeCodeRoute(req as AuthenticatedRequest, res));
 
 // --- Public Profile View Route ---
 router.get('/:userId', (req, res, next) => userController.viewUserProfile(req, res, next));
@@ -258,6 +433,19 @@ router.post('/confirm-change-email', mediumLimiter, (req, res, next) => userCont
 router.post('/request-change-phone', (req, res, next) => userController.requestChangePhoneOtp(req as AuthenticatedRequest, res, next));
 // COMPLETE Phone Change (Authenticated, rate limited)
 router.post('/confirm-change-phone', mediumLimiter, (req, res, next) => userController.confirmChangePhone(req as AuthenticatedRequest, res, next));
+// Mobile Money number that receives withdrawals: password + code to the account email (Security plan Phase 0).
+// Email verified after payment (services/email-verification.service.ts): no pack needed.
+router.post('/me/verify-email/request', strictLimiter, (req, res) => userController.requestEmailVerification(req as AuthenticatedRequest, res));
+router.post('/me/verify-email/confirm', strictLimiter, (req, res) => userController.confirmEmailVerification(req as AuthenticatedRequest, res));
+router.post('/me/verify-email/correct', strictLimiter, (req, res) => userController.correctUnverifiedEmail(req as AuthenticatedRequest, res));
+router.post('/me/momo/change', mediumLimiter, (req, res) => userController.changeMomo(req as AuthenticatedRequest, res));
+router.post('/me/momo/request-change', (req, res) => userController.retiredChangeCodeRoute(req as AuthenticatedRequest, res));
+router.post('/me/momo/confirm-change', (req, res) => userController.retiredChangeCodeRoute(req as AuthenticatedRequest, res));
+// Member authenticator app (Security plan Phase 3). No subscription needed to set it up.
+router.get('/me/authenticator', (req, res) => userController.getAuthenticatorStatus(req as AuthenticatedRequest, res));
+router.post('/me/authenticator/setup/request', strictLimiter, (req, res) => userController.requestAuthenticatorSetup(req as AuthenticatedRequest, res));
+router.post('/me/authenticator/setup/start', strictLimiter, (req, res) => userController.startAuthenticatorSetup(req as AuthenticatedRequest, res));
+router.post('/me/authenticator/setup/confirm', mediumLimiter, (req, res) => userController.confirmAuthenticatorSetup(req as AuthenticatedRequest, res));
 
 // === Admin Routes ===
 // Apply admin authorization middleware for these routes

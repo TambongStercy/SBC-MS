@@ -98,6 +98,35 @@ module.exports = {
         NODE_ENV: 'production',
         PORT: 3009
       }
+    },
+    {
+      name: 'support-service',
+      cwd: './support-service',
+      script: 'dist/server.js',
+      env: {
+        NODE_ENV: 'production',
+        PORT: 3012
+      }
+    },
+    {
+      // Security plan Phase 4: fraud engine (DB sbc_risk), internal only.
+      // Security plan Phase 2: posts wallet movements to Blnk (secondary server). Idles
+      // without BLNK_URL / BLNK_API_KEY in user-service/.env. Started by hand the first time.
+      name: 'blnk-sync',
+      cwd: './user-service',
+      script: 'dist/workers/blnk-sync.worker.js',
+      env: {
+        NODE_ENV: 'production'
+      }
+    },
+    {
+      name: 'risk-service',
+      cwd: './risk-service',
+      script: 'dist/server.js',
+      env: {
+        NODE_ENV: 'production',
+        PORT: 3013
+      }
     }
   ]
 };

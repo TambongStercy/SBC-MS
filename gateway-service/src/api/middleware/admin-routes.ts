@@ -30,8 +30,12 @@ interface Rule {
 const WRITES = ['POST', 'PUT', 'PATCH', 'DELETE'];
 
 const RULES: Rule[] = [
+    // SBC Support authenticates its own desk (agent accounts, TOTP, CSRF): a
+    // path such as /api/support/desk/.../admin must never fall into the staff gate.
+    { pattern: /^\/api\/support(\/|$)/, module: 'public' },
     // --- user-service ---
-    { pattern: /^\/api\/users\/admin\/me\/access$/, module: 'self' },
+    { pattern: /^\/api\/users\/admin\/me\/(access|security|backup-codes)$/, module: 'self' },
+    { pattern: /^\/api\/users\/admin\/logout$/, module: 'self' },
     { pattern: /^\/api\/users\/admin\/staff(\/|$)/, module: 'staff' },
     { pattern: /^\/api\/users\/admin\/users\/[^/]+\/role$/, module: 'staff' },
     { pattern: /^\/api\/users\/admin\/fix-referrals$/, module: 'staff' },
@@ -43,6 +47,15 @@ const RULES: Rule[] = [
     // The Utilisateurs page's own counters.
     { pattern: /^\/api\/users\/admin\/stats\/user-summary$/, module: 'members' },
     { pattern: /^\/api\/users\/admin\/(dashboard|stats)(\/|$)/, module: 'dashboard' },
+    // Security plan Phase 11: daily activity board and the lists behind it.
+    { pattern: /^\/api\/users\/admin\/activity(\/|$)/, module: 'dashboard' },
+    // Security plan Phase 3 rollout: authenticator adoption among members above 5,000 F.
+    { pattern: /^\/api\/users\/admin\/security\/authenticator-adoption$/, module: 'dashboard' },
+    // Phase 7 part 2: the réactivation text is written and approved by a super admin only;
+    // reading it, the preview, sending and cancelling are finance.
+    { pattern: /^\/api\/users\/admin\/dormant-accounts\/reactivation\/text\/(draft|approve)$/, module: 'staff' },
+    // Security plan Phase 7: « Comptes dormants » (money held by accounts nobody uses).
+    { pattern: /^\/api\/users\/admin\/dormant-accounts(\/|$)/, module: 'finance' },
 
     // --- payment-service ---
     { pattern: /^\/api\/payments\/admin\/withdrawals(\/|$)/, module: 'withdrawals' },
@@ -71,6 +84,8 @@ const RULES: Rule[] = [
     { pattern: /^\/api\/sbclove\/admin(\/|$)/, module: 'sbclove' },
     { pattern: /^\/api\/advertising\/admin\/manual-verifications(\/|$)/, module: 'adsProofs' },
     { pattern: /^\/api\/advertising\/admin(\/|$)/, module: 'ads' },
+    // SBC Impact Challenge v2 lives in event-service, under /api/tickets/impact.
+    { pattern: /^\/api\/tickets\/impact\/admin(\/|$)/, module: 'impactChallenge' },
     { pattern: /^\/api\/tickets\/admin(\/|$)/, module: 'events' },
 
     // --- settings-service (members still read settings, formations, events and upload files) ---
@@ -89,6 +104,10 @@ const READ_ONLY_POSTS: RegExp[] = [
     /^\/api\/notifications\/push\/admin\/audience$/,
     /^\/api\/relance\/admin\/messages\/preview$/,
     /^\/api\/relance\/admin\/sms-templates\/preview$/,
+    // Builds a CSV of what the list already shows.
+    /^\/api\/users\/admin\/dormant-accounts\/export$/,
+    // Counts who a réactivation campaign would reach; sends nothing.
+    /^\/api\/users\/admin\/dormant-accounts\/reactivation\/preview$/,
 ];
 
 const ADMIN_PATH = /\/admin(\/|$)/i;
