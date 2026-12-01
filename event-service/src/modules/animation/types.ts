@@ -70,6 +70,8 @@ export enum ParticipationMode {
     OPEN = 'OPEN',                   // any SBC account
     TICKET_HOLDERS = 'TICKET_HOLDERS',
     TICKET_TYPES = 'TICKET_TYPES',
+    /** Rufus (2026-12-01): only people whose ticket was scanned at the entrance. */
+    PRESENT = 'PRESENT',
 }
 
 export enum VotingMode {
@@ -91,6 +93,8 @@ export enum VoterScope {
     ANY_SBC_USER = 'ANY_SBC_USER',
     TICKET_HOLDERS = 'TICKET_HOLDERS',
     TICKET_TYPES = 'TICKET_TYPES',
+    /** Only voters whose ticket was scanned at the entrance (« les gens présents »). */
+    PRESENT = 'PRESENT',
 }
 
 export enum FreeVotePeriod {
@@ -188,6 +192,8 @@ export enum EligibilityScope {
     TICKET_TYPES = 'TICKET_TYPES',
     CHALLENGE_PARTICIPANTS = 'CHALLENGE_PARTICIPANTS',
     CHALLENGE_VOTERS = 'CHALLENGE_VOTERS',
+    /** Ticket holders whose ticket was scanned at the entrance. */
+    PRESENT = 'PRESENT',
 }
 
 export enum RuleStatus {

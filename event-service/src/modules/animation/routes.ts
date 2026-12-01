@@ -6,6 +6,8 @@ import { publicReadLimiter } from '../../api/middleware/rate-limit.middleware';
 import { AppError } from '../../utils/errors';
 import { clientIp } from '../../utils/client-ip';
 import logger from '../../utils/logger';
+import config from '../../config';
+import { renderQrDataUrl } from '../../services/qr.service';
 import { getEventUserDetails, lookupEventMember } from '../../services/clients/user.service.client';
 import TicketType from '../../database/models/ticket-type.model';
 import Organizer from '../../database/models/organizer.model';
@@ -315,6 +317,17 @@ manageRouter.get('/ticket-types', R(Perm.VIEW), h(async (req) =>
 // challenges
 manageRouter.get('/challenges', R(Perm.VIEW), h(async (req) => challenges.listChallenges(ctxOf(req))));
 manageRouter.post('/challenges', R(Perm.CONFIGURE), h(async (req) => challenges.createChallenge(ctxOf(req), req.body ?? {})));
+/**
+ * « QR de vote » to show on a screen at the venue: it opens the challenge page,
+ * where the people present (ticket scanned) vote. Same image for everyone.
+ */
+manageRouter.get('/challenges/:cid/vote-qr', R(Perm.VIEW), h(async (req) => {
+    const c = await challenges.loadChallenge(ctxOf(req), req.params.cid);
+    const event = await Event.findById(c.eventId).select('slug').lean();
+    if (!event) throw new AppError('Événement introuvable.', 404);
+    const url = `${config.appBaseUrl.replace(/\/$/, '')}/events/${encodeURIComponent(event.slug)}/defis/${encodeURIComponent(c.slug)}`;
+    return { url, qrDataUrl: await renderQrDataUrl(url) };
+}));
 manageRouter.get('/challenges/:cid', R(Perm.VIEW), h(async (req) => {
     const c = await challenges.loadChallenge(ctxOf(req), req.params.cid);
     const pending = await AnimChangeRequest.find({ targetId: c._id, status: ChangeRequestStatus.PENDING }).lean();

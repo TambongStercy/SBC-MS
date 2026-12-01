@@ -11,7 +11,7 @@ import {
 } from '../types';
 import { QuotaKey, kv } from '../lib/kv';
 import { dayKey, secondsToEndOfDay } from '../lib/rules';
-import { holdsValidTicket } from './eligibility.service';
+import { holdsValidTicket, isPresent } from './eligibility.service';
 import { markBoardDirty } from './board.service';
 
 export const hashSignal = (v?: string) =>
@@ -45,12 +45,16 @@ export const assertCanVote = async (challenge: IAnimChallenge, userId: string) =
     let ok: boolean;
     if (cached !== null) ok = cached === '1';
     else {
-        ok = scope === VoterScope.TICKET_HOLDERS
-            ? await holdsValidTicket(userId, challenge.eventId)
+        ok = scope === VoterScope.PRESENT ? await isPresent(userId, challenge.eventId)
+            : scope === VoterScope.TICKET_HOLDERS ? await holdsValidTicket(userId, challenge.eventId)
             : await holdsValidTicket(userId, challenge.eventId, challenge.voting.voterTicketTypeIds);
-        await kv().set(key, ok ? '1' : '0', ok ? 300 : 60);
+        // A refusal is remembered briefly; for « présents » the scan also clears it (scan.service).
+        await kv().set(key, ok ? '1' : '0', ok ? 300 : scope === VoterScope.PRESENT ? 10 : 60);
     }
     if (!ok) {
+        if (scope === VoterScope.PRESENT) {
+            throw new AppError('Le vote est réservé aux personnes présentes : faites scanner votre billet à l’entrée, puis votez.', 403, true, 'PRESENCE_REQUIRED');
+        }
         if (scope === VoterScope.TICKET_HOLDERS) {
             throw new AppError('Le vote est réservé aux détenteurs d’un billet de l’événement.', 403, true, 'TICKET_REQUIRED');
         }

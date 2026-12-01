@@ -16,7 +16,7 @@ import {
 } from '../types';
 import { Actor, SYSTEM_ACTOR, audit } from '../lib/audit';
 import { canonical, drawWinners, sha256 } from '../lib/rules';
-import { holdsValidTicket, ticketHolderIds } from './eligibility.service';
+import { holdsValidTicket, isPresent, presentHolderIds, ticketHolderIds } from './eligibility.service';
 import { enqueue } from './outbox.service';
 
 const log = logger.getLogger('AnimationRewards');
@@ -164,6 +164,11 @@ export const createRuleVersion = async (ctx: AnimCtx, rewardId: string, body: Re
     const reward = await AnimReward.findOne({ _id: rewardId, eventId: ctx.eventId });
     if (!reward) throw new AppError('Récompense introuvable.', 404);
     if ([RewardStatus.CANCELLED, RewardStatus.CLOSED].includes(reward.status)) throw new AppError('Récompense close.', 409);
+    // A rank prize is set in the challenge (« Récompenses de classement »); the system creates its
+    // rule at the freeze. A rank rule made here would stay active and never award anything.
+    if (body?.kind === RuleKind.CHALLENGE_RANK && ctx.role !== TeamRole.SYSTEM) {
+        throw new AppError('Une récompense de classement se règle dans le défi, rubrique « Récompenses de classement ».', 400, true, 'RANK_REWARD_IN_CHALLENGE');
+    }
     const def = await shapeRule(ctx.eventId, body);
     const last = await AnimRewardRule.findOne({ rewardId: reward._id }).sort({ version: -1 }).select('version').lean();
     const rule = await AnimRewardRule.create({
@@ -234,6 +239,7 @@ const isEligible = async (rule: IAnimRewardRule, userId: string) => {
     switch (e.scope) {
         case EligibilityScope.TICKET_HOLDERS: return holdsValidTicket(userId, rule.eventId);
         case EligibilityScope.TICKET_TYPES: return holdsValidTicket(userId, rule.eventId, e.ticketTypeIds);
+        case EligibilityScope.PRESENT: return isPresent(userId, rule.eventId);
         case EligibilityScope.CHALLENGE_PARTICIPANTS:
             return Boolean(await AnimCandidate.exists({ challengeId: e.challengeId, userId, status: { $in: [CandidateStatus.APPROVED, CandidateStatus.PENDING] } }));
         case EligibilityScope.CHALLENGE_VOTERS:
@@ -247,6 +253,7 @@ const eligibleUserIds = async (rule: IAnimRewardRule): Promise<string[]> => {
     switch (e.scope) {
         case EligibilityScope.TICKET_HOLDERS: return ticketHolderIds(rule.eventId);
         case EligibilityScope.TICKET_TYPES: return ticketHolderIds(rule.eventId, e.ticketTypeIds);
+        case EligibilityScope.PRESENT: return presentHolderIds(rule.eventId);
         case EligibilityScope.CHALLENGE_PARTICIPANTS:
             return (await AnimCandidate.distinct('userId', { challengeId: e.challengeId, status: CandidateStatus.APPROVED })).map(String);
         case EligibilityScope.CHALLENGE_VOTERS:

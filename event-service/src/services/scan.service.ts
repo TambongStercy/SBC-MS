@@ -134,6 +134,8 @@ export const scanQr = async (args: {
     const { onTrigger } = await import('../modules/animation/services/reward.service');
     const { RuleTrigger } = await import('../modules/animation/types');
     await onTrigger({ trigger: RuleTrigger.CHECKED_IN, eventId: String(ticket.eventId), userId: String(ticket.ownerUserId), subjectKey: `ticket:${ticket._id}` });
+    // « Présents uniquement » challenges: forget a remembered refusal, so the member can vote at once.
+    await forgetPresenceRefusals(String(ticket.eventId), String(ticket.ownerUserId));
 
     return {
         outcome: 'VALID',
@@ -142,3 +144,13 @@ export const scanQr = async (args: {
         checkedInAt,
     };
 };
+
+/** Clears the cached « not present » answers of this member for the event's « présents » challenges. Never throws. */
+async function forgetPresenceRefusals(eventId: string, userId: string) {
+    try {
+        const { AnimChallenge } = await import('../modules/animation/models/challenge.model');
+        const { kv } = await import('../modules/animation/lib/kv');
+        const ids = await AnimChallenge.find({ eventId, 'voting.voterScope': 'PRESENT' }).select('_id').lean();
+        await Promise.all(ids.map((c) => kv().del(`elig:${c._id}:${userId}`)));
+    } catch { /* the 10-second cache expires anyway */ }
+}

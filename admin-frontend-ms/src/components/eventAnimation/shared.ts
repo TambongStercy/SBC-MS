@@ -53,6 +53,7 @@ export const TIE_RULE_LABELS: Record<string, string> = {
 export const SCORING_LABELS: Record<string, string> = { VOTES: 'Votes', JURY: 'Jury', HYBRID: 'Hybride' };
 export const SCOPE_LABELS: Record<string, string> = {
     ANY_SBC_USER: 'Tout compte SBC', TICKET_HOLDERS: 'Détenteurs de billet', TICKET_TYPES: 'Types de billet précis',
+    PRESENT: 'Présents (billet scanné)',
     OPEN: 'Ouvert à tous',
 };
 export const PERIOD_LABELS: Record<string, string> = { DAY: 'par jour', CHALLENGE: 'sur tout le défi' };
@@ -125,9 +126,9 @@ export const FIELD_LABELS: Record<string, string> = {
 
 /** Enum values in words, per field. */
 export const VALUE_LABELS: Record<string, Record<string, string>> = {
-    'participation.mode': { OPEN: 'Tout membre SBC', TICKET_HOLDERS: 'Détenteurs d’un billet', TICKET_TYPES: 'Certains billets', APPLICATION: 'Sur candidature' },
+    'participation.mode': { OPEN: 'Tout membre SBC', TICKET_HOLDERS: 'Détenteurs d’un billet', TICKET_TYPES: 'Certains billets', APPLICATION: 'Sur candidature', PRESENT: 'Présents (billet scanné)' },
     'voting.mode': VOTING_MODE_LABELS,
-    'voting.voterScope': { ANY_SBC_USER: 'Tout membre SBC', TICKET_HOLDERS: 'Détenteurs d’un billet', TICKET_TYPES: 'Certains billets' },
+    'voting.voterScope': { ANY_SBC_USER: 'Tout membre SBC', TICKET_HOLDERS: 'Détenteurs d’un billet', TICKET_TYPES: 'Certains billets', PRESENT: 'Présents (billet scanné)' },
     'voting.free.period': { DAY: 'Par jour', CHALLENGE: 'Pour tout le défi' },
     'scoring.method': { VOTES: 'Votes', JURY: 'Jury', HYBRID: 'Public + jury' },
     tieRule: {
