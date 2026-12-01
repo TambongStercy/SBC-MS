@@ -32,7 +32,7 @@ export async function memberActivationStatus(userId: string) {
     };
 }
 
-type MemberCheckResult = RecheckResult['result'] | 'not_finished';
+type MemberCheckResult = RecheckResult['result'] | 'not_finished' | 'unknown_reference';
 
 const memberMessage = (r: MemberCheckResult) => ({
     not_finished: 'Ce paiement n’a pas été terminé : il n’a jamais été validé chez un opérateur, donc aucun argent n’a pu être prélevé. Pour activer votre compte, payez à nouveau votre pack. Si de l’argent a quand même été débité, dites-le-nous ci-dessous.',
@@ -40,6 +40,9 @@ const memberMessage = (r: MemberCheckResult) => ({
     pending: 'L’opérateur n’a pas encore confirmé votre paiement. Nous revérifierons automatiquement ; réessayez plus tard.',
     failed: 'L’opérateur indique que ce paiement a échoué ou a été annulé. Aucune activation n’est possible avec ce paiement.',
     not_found: 'Ce paiement est introuvable chez l’opérateur. Un agent va vérifier : nous avons ouvert une demande pour vous.',
+    // 2026-12-01: members typed their phone number or the operator's SMS id here; none of those is an
+    // SBC payment, so no operator was ever asked. Say so, and open a request only if money was taken.
+    unknown_reference: 'Aucun de vos paiements SBC ne correspond à cette référence (un numéro de téléphone ne suffit pas). Choisissez votre paiement dans la liste, ou payez votre pack. Si de l’argent a quand même été débité, dites-le-nous ci-dessous.',
     provider_unavailable: 'L’opérateur ne répond pas pour le moment. Un agent va vérifier : nous avons ouvert une demande pour vous.',
 }[r]);
 
@@ -67,8 +70,13 @@ export async function memberActivationCheck(userId: string, input: { sessionId?:
 
     const payin = await lookupPayin(ref, userId);
     if (!payin) {
-        const { ticketId, number } = await openActivationCaseAndTicket(userId, ref, { result: 'not_found', provider: 'unknown', checkedAt: new Date().toISOString() }, 'reference');
-        return { result: 'not_found', message: memberMessage('not_found'), statusLabel: PAYIN_STATUS_LABELS.not_found, ticketId, ticketNumber: number };
+        // No SBC payment of this member has this reference: no operator can be asked. A request is
+        // opened only when the member says money was taken (an agent checks with the SMS id).
+        if (input.moneyDebited !== true) {
+            return { result: 'unknown_reference', message: memberMessage('unknown_reference'), statusLabel: PAYIN_STATUS_LABELS.unknown_reference, ticketId: null, canReportDebit: true };
+        }
+        const { ticketId, number } = await openActivationCaseAndTicket(userId, ref, { result: 'unknown_reference' as any, provider: 'unknown', checkedAt: new Date().toISOString() }, 'reference');
+        return { result: 'unknown_reference', message: 'Merci. Un agent va vérifier auprès de l’opérateur avec votre numéro et la référence du SMS : nous avons ouvert une demande pour vous.', statusLabel: PAYIN_STATUS_LABELS.unknown_reference, ticketId, ticketNumber: number };
     }
     if (neverSubmitted(payin)) {
         if (input.moneyDebited !== true) {
@@ -92,6 +100,7 @@ export async function openActivationCaseAndTicket(userId: string, ref: string, r
     const { caseId } = await upsertCase({
         type: 'activation', dedupKey: `activation:${userId}:${ref}`, severity: 'warning',
         summary: `Activation : ${(result.result as string) === 'not_finished' ? 'le membre dit avoir été débité pour un paiement jamais envoyé à un opérateur'
+            : (result.result as string) === 'unknown_reference' ? 'le membre dit avoir été débité ; sa référence ne correspond à aucun paiement SBC (à vérifier chez l’opérateur avec son numéro et le SMS)'
             : result.result === 'provider_unavailable' ? 'paiement non vérifiable (opérateur indisponible)' : 'paiement introuvable chez l’opérateur'}`,
         subject: { userId, sessionId: kind === 'session' ? ref : undefined, gateway }, details: { reference: kind === 'reference' ? ref : undefined },
     }, 'member-check');

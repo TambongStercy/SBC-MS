@@ -94,4 +94,5 @@ export const PAYIN_STATUS_LABELS: Record<string, string> = {
     failed: 'Paiement échoué ou annulé chez l’opérateur',
     provider_unavailable: 'L’opérateur ne répond pas pour le moment',
     not_finished: 'Paiement non terminé : il n’a jamais été envoyé à un opérateur',
+    unknown_reference: 'Référence inconnue de SBC : aucun opérateur n’a été interrogé',
 };
