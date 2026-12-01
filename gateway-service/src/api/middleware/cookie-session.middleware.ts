@@ -69,7 +69,15 @@ export function originAllowed(req: Request): boolean {
     return extra.some(o => { try { return new URL(o).host.toLowerCase() === host; } catch { return false; } });
 }
 
-const exempt = (path: string) => path.startsWith('/api/support/desk');
+/**
+ * Not cookie-authenticated, so CSRF protects nothing there:
+ * - the support desk has its own cookies and CSRF;
+ * - the payment page (payment-service public/js/payment.js) submits a payment by its session id,
+ *   without the member's session. Members carry `sbc_at` since the release, and the page sends no
+ *   X-CSRF-Token: every signed-in member's payment was refused 403 CSRF_FAILED (2026-11-30/12-01).
+ */
+const PAYMENT_PAGE_SUBMIT = /^\/api\/payments\/intents\/[^/]+\/submit\/?$/i;
+const exempt = (path: string) => path.startsWith('/api/support/desk') || PAYMENT_PAGE_SUBMIT.test(path);
 /**
  * Before sign-in nothing is acted on with the session, so a stale cookie left in the browser
  * must never block signing in again (these answer the same with or without it).
