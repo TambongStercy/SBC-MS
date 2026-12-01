@@ -5,7 +5,7 @@ import { AnimCandidate, AnimChallenge, AnimJuryAssignment, IAnimCandidate, IAnim
 import { AnimCtx, CandidateStatus, ChallengeStatus, ParticipationMode, Perm, RuleTrigger, TeamRole, statusIndex } from '../types';
 import { Actor, audit } from '../lib/audit';
 import { asSentence } from '../lib/rules';
-import { holdsValidTicket } from './eligibility.service';
+import { holdsValidTicket, isPresent } from './eligibility.service';
 import { markBoardDirty } from './board.service';
 import { enqueue } from './outbox.service';
 
@@ -32,6 +32,9 @@ export const assertCanParticipate = async (challenge: IAnimChallenge, userId: st
     const p = challenge.participation;
     if (p.mode === ParticipationMode.TICKET_HOLDERS && !(await holdsValidTicket(userId, challenge.eventId))) {
         throw new AppError('Ce défi est réservé aux détenteurs d’un billet valide.', 403, true, 'TICKET_REQUIRED');
+    }
+    if (p.mode === ParticipationMode.PRESENT && !(await isPresent(userId, challenge.eventId))) {
+        throw new AppError('Ce défi est réservé aux personnes présentes : faites scanner votre billet à l’entrée pour vous inscrire.', 403, true, 'PRESENCE_REQUIRED');
     }
     if (p.mode === ParticipationMode.TICKET_TYPES && !(await holdsValidTicket(userId, challenge.eventId, p.ticketTypeIds))) {
         throw new AppError('Ce défi est réservé à certains types de billets.', 403, true, 'TICKET_TYPE_REQUIRED');
@@ -61,6 +64,8 @@ export const register = async (userId: string, challengeId: string, body: Record
         throw new AppError('Les inscriptions ne sont pas ouvertes.', 409, true, 'REGISTRATION_CLOSED');
     }
     if (challenge.suspendedAt) throw new AppError('Ce défi est suspendu.', 409, true, 'SUSPENDED');
+    const { assertBracketOpen } = await import('./tournament.service');
+    assertBracketOpen(challenge);
     const event = await Event.findById(challenge.eventId).select('status').lean();
     if (event?.status !== EventStatus.PUBLISHED) throw new AppError('Cet événement n’est pas ouvert.', 409, true, 'EVENT_CLOSED');
     await assertCanParticipate(challenge, userId);
@@ -264,6 +269,8 @@ export const addCandidateByOrganizer = async (ctx: AnimCtx, challengeId: string,
     if (statusIndex(challenge.status) >= statusIndex(ChallengeStatus.VOTING_CLOSED) || challenge.status === ChallengeStatus.CANCELLED) {
         throw new AppError('Trop tard pour ajouter un candidat.', 409);
     }
+    const { assertBracketOpen } = await import('./tournament.service');
+    assertBracketOpen(challenge);
     const userId = String(body.userId ?? '');
     if (!Types.ObjectId.isValid(userId)) throw new AppError('Choisissez le compte SBC du candidat.', 400);
     if (await AnimJuryAssignment.exists({ challengeId: challenge._id, userId, status: 'ACTIVE' })) {

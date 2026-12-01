@@ -70,6 +70,8 @@ export enum ParticipationMode {
     OPEN = 'OPEN',                   // any SBC account
     TICKET_HOLDERS = 'TICKET_HOLDERS',
     TICKET_TYPES = 'TICKET_TYPES',
+    /** Rufus (2026-12-01): only people whose ticket was scanned at the entrance. */
+    PRESENT = 'PRESENT',
 }
 
 export enum VotingMode {
@@ -86,11 +88,32 @@ export const allowsFreeVotes = (m: VotingMode) =>
 export const allowsPaidVotes = (m: VotingMode) =>
     m === VotingMode.PAID || m === VotingMode.FREE_AND_PAID || m === VotingMode.PUBLIC_AND_JURY;
 export const usesJury = (m: VotingMode) => m === VotingMode.JURY || m === VotingMode.PUBLIC_AND_JURY;
+/** Paid votes are on for this challenge: its mode allows them and they are not switched off (a tournament duel without paid votes). */
+export const paidVotesOn = (c: { voting: { mode: VotingMode; noPaid?: boolean } }) => allowsPaidVotes(c.voting.mode) && !c.voting.noPaid;
+
+/** LEADERBOARD = one ranking by score (the original contest); KNOCKOUT = a bracket of duels (Rufus, « 8e de finale »). */
+export enum ChallengeFormat {
+    LEADERBOARD = 'LEADERBOARD',
+    KNOCKOUT = 'KNOCKOUT',
+}
+
+export enum MatchStatus {
+    WAITING = 'WAITING', // a slot still waits for a winner
+    READY = 'READY',     // both duelists known, not opened yet
+    LIVE = 'LIVE',       // its duel challenge exists (voting or being decided)
+    DONE = 'DONE',
+    BYE = 'BYE',         // no opponent: qualified without a duel
+}
+
+/** Tie rules a duel can use: a duel needs one winner. */
+export const DUEL_TIE_RULES = ['EARLIEST_TO_REACH', 'JURY_DECIDES', 'ORGANIZER_DECIDES'];
 
 export enum VoterScope {
     ANY_SBC_USER = 'ANY_SBC_USER',
     TICKET_HOLDERS = 'TICKET_HOLDERS',
     TICKET_TYPES = 'TICKET_TYPES',
+    /** Only voters whose ticket was scanned at the entrance (« les gens présents »). */
+    PRESENT = 'PRESENT',
 }
 
 export enum FreeVotePeriod {
@@ -188,6 +211,8 @@ export enum EligibilityScope {
     TICKET_TYPES = 'TICKET_TYPES',
     CHALLENGE_PARTICIPANTS = 'CHALLENGE_PARTICIPANTS',
     CHALLENGE_VOTERS = 'CHALLENGE_VOTERS',
+    /** Ticket holders whose ticket was scanned at the entrance. */
+    PRESENT = 'PRESENT',
 }
 
 export enum RuleStatus {

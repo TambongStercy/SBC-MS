@@ -35,6 +35,7 @@ export const publicChallenge = (c: Doc, extra: Record<string, unknown> = {}) => 
         free: c.voting.free,
         selfVoteAllowed: c.voting.selfVoteAllowed,
         showVoteCounts: c.voting.showVoteCounts,
+        noPaid: Boolean(c.voting.noPaid),
     },
     scoring: { method: c.scoring.method, publicWeight: c.scoring.publicWeight, juryWeight: c.scoring.juryWeight, criteria: c.scoring.criteria },
     tieRule: c.tieRule,
@@ -43,6 +44,14 @@ export const publicChallenge = (c: Doc, extra: Record<string, unknown> = {}) => 
         ...(c.voting.showVoteCounts ? { votes: (c.counters?.freeVotes ?? 0) + (c.counters?.paidVotes ?? 0) } : {}),
     },
     parentChallengeId: c.parentChallengeId,
+    format: c.format ?? 'LEADERBOARD',
+    // The seed itself stays private until the draw (bracketView publishes it).
+    tournament: c.format === 'KNOCKOUT' ? {
+        paidVotesInDuels: Boolean(c.tournament?.paidVotesInDuels), thirdPlaceMatch: Boolean(c.tournament?.thirdPlaceMatch),
+        duelMinutes: c.tournament?.duelMinutes ?? 5, seedCommitment: c.tournament?.seedCommitment ?? null,
+        drawnAt: c.tournament?.drawnAt ?? null, size: c.tournament?.size ?? null, finishedAt: c.tournament?.finishedAt ?? null,
+    } : undefined,
+    duelMatchId: c.duelMatchId,
     ...extra,
 });
 

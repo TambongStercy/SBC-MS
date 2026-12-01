@@ -17,12 +17,14 @@ export const LOCK_POLICY: { prefix: string; from: ChallengeStatus }[] = [
     { prefix: 'rankRewards', from: ChallengeStatus.ACTIVE },
     { prefix: 'schedule', from: ChallengeStatus.ACTIVE },
     { prefix: 'rulesText', from: ChallengeStatus.REGISTRATION_OPEN },
+    { prefix: 'format', from: ChallengeStatus.REGISTRATION_OPEN },
+    { prefix: 'tournament', from: ChallengeStatus.ACTIVE },
 ];
 
 /** Fields that are never editable through a patch, whatever the phase. */
 export const IMMUTABLE_FIELDS = new Set([
     'organizerId', 'eventId', 'status', 'statusHistory', 'counters', 'candidateSeq', 'boardVersion',
-    'resultId', 'cancellation', 'createdBy', 'suspendedAt', 'suspendedReason', 'parentChallengeId', 'slug',
+    'resultId', 'cancellation', 'createdBy', 'suspendedAt', 'suspendedReason', 'parentChallengeId', 'slug', 'duelMatchId',
 ]);
 
 /** Fields an organizer may still change on a locked challenge without review. */
@@ -48,7 +50,8 @@ export const NEXT_STATUS: Partial<Record<ChallengeStatus, ChallengeStatus[]>> = 
     [ChallengeStatus.PROGRAMMED]: [ChallengeStatus.REGISTRATION_OPEN, ChallengeStatus.ACTIVE, ChallengeStatus.DRAFT],
     [ChallengeStatus.REGISTRATION_OPEN]: [ChallengeStatus.REGISTRATION_CLOSED],
     [ChallengeStatus.REGISTRATION_CLOSED]: [ChallengeStatus.ACTIVE],
-    [ChallengeStatus.ACTIVE]: [ChallengeStatus.VOTING_OPEN, ChallengeStatus.VOTING_CLOSED],
+    // ACTIVE → RESULTS_PENDING: a KNOCKOUT tournament once its last duel is decided (checked in transition).
+    [ChallengeStatus.ACTIVE]: [ChallengeStatus.VOTING_OPEN, ChallengeStatus.VOTING_CLOSED, ChallengeStatus.RESULTS_PENDING],
     [ChallengeStatus.VOTING_OPEN]: [ChallengeStatus.VOTING_CLOSED],
     [ChallengeStatus.VOTING_CLOSED]: [ChallengeStatus.RESULTS_PENDING],
     [ChallengeStatus.RESULTS_PENDING]: [ChallengeStatus.COMPLETED],

@@ -4,7 +4,7 @@ import { AnimCandidate, AnimChallenge, IAnimChallenge } from '../models/challeng
 import { AnimResult, IAnimResult, ResultEntry } from '../models/reward.model';
 import { AnimJuryScore } from '../models/challenge.model';
 import { AnimVote } from '../models/vote.model';
-import { AnimCtx, CandidateStatus, ChallengeStatus, ResultStatus, TieRule, VoteKind, VoteStatus } from '../types';
+import { AnimCtx, CandidateStatus, ChallengeFormat, ChallengeStatus, ResultStatus, TieRule, VoteKind, VoteStatus } from '../types';
 import { Actor, audit } from '../lib/audit';
 import { canonical, computeBoard, sha256 } from '../lib/rules';
 import { markBoardDirty, takeSnapshot } from './board.service';
@@ -64,10 +64,10 @@ const toEntries = (board: ReturnType<typeof computeBoard>, sharedRanks: boolean)
 };
 
 /** Ties among the ranks that matter (a prize or the podium). */
-const findTies = (entries: ResultEntry[], prizeRanks: number[]) => {
+const findTies = (entries: ResultEntry[], prizeRanks: number[], includeZero = false) => {
     const relevant = new Set([1, 2, 3, ...prizeRanks]);
     const byScore = new Map<number, ResultEntry[]>();
-    for (const e of entries) if (e.score > 0) byScore.set(e.score, [...(byScore.get(e.score) ?? []), e]);
+    for (const e of entries) if (e.score > 0 || includeZero) byScore.set(e.score, [...(byScore.get(e.score) ?? []), e]);
     return [...byScore.values()]
         .filter((g) => g.length > 1 && g.some((e) => relevant.has(e.rank)))
         .map((g) => ({ rank: Math.min(...g.map((e) => e.rank)), candidateIds: g.map((e) => e.candidateId) }));
@@ -87,16 +87,27 @@ export const computeResult = async (actor: Actor, challengeId: Types.ObjectId | 
     const existing = await AnimResult.findOne({ challengeId: challenge._id }).lean();
     if (existing?.status === ResultStatus.FROZEN) return existing;
 
-    const inputs = await ledgerInputs(challenge);
-    const board = computeBoard(inputs, challenge.scoring);
-    const entries = toEntries(board, challenge.tieRule === TieRule.SPLIT_PRIZE);
-    const ties = challenge.tieRule === TieRule.EARLIEST_TO_REACH ? [] : findTies(entries, challenge.rankRewards.map((r) => r.rank));
+    let entries: ResultEntry[];
+    let ties: { rank: number; candidateIds: Types.ObjectId[] }[];
     let status = ResultStatus.COMPUTED;
-    if (ties.length && [TieRule.JURY_DECIDES, TieRule.ORGANIZER_DECIDES].includes(challenge.tieRule)) status = ResultStatus.AWAITING_TIE_DECISION;
-    if (ties.length && challenge.tieRule === TieRule.SECOND_ROUND) status = ResultStatus.AWAITING_SECOND_ROUND;
-    if (challenge.tieRule === TieRule.SPLIT_PRIZE) status = ResultStatus.COMPUTED;
-
-    const inputsHash = sha256(canonical(inputs.map((i) => ({ c: i.candidateId, f: i.freeVotes, p: i.paidVotes, j: i.juryScore }))));
+    let inputsHash: string;
+    if (challenge.format === ChallengeFormat.KNOCKOUT) {
+        // A tournament ranks by the bracket: decided duel by duel, so no ties to settle here.
+        const { bracketEntries } = await import('./tournament.service');
+        entries = await bracketEntries(challenge);
+        ties = [];
+        inputsHash = sha256(canonical(entries.map((e) => ({ c: String(e.candidateId), r: e.rank, t: e.totalVotes }))));
+    } else {
+        const inputs = await ledgerInputs(challenge);
+        const board = computeBoard(inputs, challenge.scoring);
+        entries = toEntries(board, challenge.tieRule === TieRule.SPLIT_PRIZE);
+        // A tournament duel must have a winner: a 0–0 is a tie for the jury or the organiser to decide too.
+        ties = challenge.tieRule === TieRule.EARLIEST_TO_REACH ? [] : findTies(entries, challenge.rankRewards.map((r) => r.rank), Boolean(challenge.duelMatchId));
+        if (ties.length && [TieRule.JURY_DECIDES, TieRule.ORGANIZER_DECIDES].includes(challenge.tieRule)) status = ResultStatus.AWAITING_TIE_DECISION;
+        if (ties.length && challenge.tieRule === TieRule.SECOND_ROUND) status = ResultStatus.AWAITING_SECOND_ROUND;
+        if (challenge.tieRule === TieRule.SPLIT_PRIZE) status = ResultStatus.COMPUTED;
+        inputsHash = sha256(canonical(inputs.map((i) => ({ c: i.candidateId, f: i.freeVotes, p: i.paidVotes, j: i.juryScore }))));
+    }
     // A tie already decided on these exact inputs stands: recomputing would
     // reopen it. Changed inputs (a late refund, a void) do reopen it — the
     // decision was taken on scores that no longer hold.
@@ -241,7 +252,10 @@ export const freezeResult = async (ctx: AnimCtx | Actor, challengeId: string, op
     const { transition } = await import('./challenge.service');
     await transition(ctx as Actor, challenge._id, ChallengeStatus.COMPLETED, { reason: 'résultat figé' });
     await audit({ actor: ctx as Actor, action: 'result.freeze', targetType: 'result', targetId: frozen._id, organizerId: challenge.organizerId, eventId: challenge.eventId, challengeId: challenge._id, after: { inputsHash: frozen.inputsHash, podium: frozen.entries.slice(0, 3).map((e) => e.number) } });
-    if (challenge.parentChallengeId) await settleParentFromSecondRound(ctx as Actor, challenge, frozen);
+    if (challenge.duelMatchId) {
+        const { onDuelFrozen } = await import('./tournament.service');
+        await onDuelFrozen(challenge, frozen);
+    } else if (challenge.parentChallengeId) await settleParentFromSecondRound(ctx as Actor, challenge, frozen);
     return frozen;
 };
 

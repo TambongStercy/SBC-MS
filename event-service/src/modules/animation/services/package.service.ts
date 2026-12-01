@@ -1,7 +1,7 @@
 import { AppError } from '../../../utils/errors';
 import { AnimChallenge } from '../models/challenge.model';
 import { AnimVotePackage } from '../models/vote.model';
-import { AnimCtx, ChallengeStatus, allowsPaidVotes, statusIndex } from '../types';
+import { AnimCtx, ChallengeStatus, paidVotesOn, statusIndex } from '../types';
 import { audit } from '../lib/audit';
 
 /**
@@ -25,7 +25,7 @@ const shape = (body: Record<string, any>) => {
 const editableChallenge = async (ctx: AnimCtx, challengeId: string) => {
     const c = await AnimChallenge.findOne({ _id: challengeId, eventId: ctx.eventId });
     if (!c) throw new AppError('Défi introuvable.', 404);
-    if (!allowsPaidVotes(c.voting.mode)) throw new AppError('Ce défi n’a pas de votes payants.', 409);
+    if (!paidVotesOn(c)) throw new AppError('Ce défi n’a pas de votes payants.', 409);
     if (statusIndex(c.status) >= statusIndex(ChallengeStatus.ACTIVE) || c.status === ChallengeStatus.CANCELLED) {
         throw new AppError('Les packs sont verrouillés depuis le lancement du défi.', 409, true, 'LOCKED_FIELDS', { fields: ['packages'] });
     }

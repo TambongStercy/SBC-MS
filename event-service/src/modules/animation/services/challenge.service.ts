@@ -10,7 +10,7 @@ import { AnimReward } from '../models/reward.model';
 import { AnimVotePackage } from '../models/vote.model';
 import {
     AnimCtx, CandidateStatus, ChallengeStatus, ChangeRequestStatus, FreeVotePeriod, ParticipationMode,
-    ScoringMethod, TeamRole, TieRule, VoterScope, VotingMode, allowsFreeVotes, allowsPaidVotes, statusIndex, usesJury,
+    ChallengeFormat, DUEL_TIE_RULES, ScoringMethod, TeamRole, TieRule, VoterScope, VotingMode, allowsFreeVotes, allowsPaidVotes, paidVotesOn, statusIndex, usesJury,
 } from '../types';
 import { Actor, SYSTEM_ACTOR, audit, changedPaths } from '../lib/audit';
 import { IMMUTABLE_FIELDS, asSentence, canTransition, lockedPathsFor } from '../lib/rules';
@@ -123,6 +123,12 @@ export const shapeChallengeInput = (body: Record<string, any>) => {
             })) : undefined,
         },
         tieRule: oneOf(body.tieRule, Object.values(TieRule), 'règle d’égalité'),
+        format: oneOf(body.format, Object.values(ChallengeFormat), 'format'),
+        tournament: body.tournament === undefined ? undefined : {
+            paidVotesInDuels: body.tournament.paidVotesInDuels === undefined ? undefined : Boolean(body.tournament.paidVotesInDuels),
+            thirdPlaceMatch: body.tournament.thirdPlaceMatch === undefined ? undefined : Boolean(body.tournament.thirdPlaceMatch),
+            duelMinutes: asInt(body.tournament.duelMinutes, 1, 240, 'durée d’un duel') ?? undefined,
+        },
         rankRewards: Array.isArray(body.rankRewards) ? body.rankRewards.slice(0, 50).map((r: any) => ({
             rank: asInt(r.rank, 1, 1000, 'rang')!,
             rewardId: new Types.ObjectId(String(r.rewardId)),
@@ -151,7 +157,8 @@ export const validateChallenge = async (c: IAnimChallenge): Promise<string[]> =>
     }
     if (!c.name?.trim()) errors.push('Le nom est obligatoire.');
     const mode = c.voting.mode;
-    if (mode !== VotingMode.NONE && mode !== VotingMode.JURY && !s.votingClosesAt) {
+    const knockout = c.format === ChallengeFormat.KNOCKOUT;
+    if (!knockout && mode !== VotingMode.NONE && mode !== VotingMode.JURY && !s.votingClosesAt) {
         errors.push('Indiquez la date de clôture des votes.');
     }
     if (allowsFreeVotes(mode) && !(c.voting.free.perPeriod > 0)) {
@@ -184,6 +191,13 @@ export const validateChallenge = async (c: IAnimChallenge): Promise<string[]> =>
         else if (sc.criteria.reduce((a, x) => a + x.weight, 0) !== 100) errors.push('Les poids des critères doivent faire 100 %.');
     }
     if (c.tieRule === TieRule.JURY_DECIDES && !usesJury(mode)) errors.push('« Le jury départage » demande un jury.');
+    if (knockout) {
+        if (c.duelMatchId) errors.push('Un duel ne peut pas être un tournoi.');
+        if (mode === VotingMode.NONE) errors.push('Un tournoi se joue avec des votes ou un jury.');
+        if (mode === VotingMode.PAID && !c.tournament?.paidVotesInDuels) errors.push('Ce tournoi est en votes payants seuls : autorisez les votes payants dans les duels, ou ajoutez des votes gratuits.');
+        if (!DUEL_TIE_RULES.includes(c.tieRule)) errors.push('Pour un tournoi, choisissez qui départage un duel à égalité : premier arrivé au score, le jury ou l’organisateur.');
+        if (c.participation.maxCandidates > 64) errors.push('Un tournoi accueille au plus 64 candidats.');
+    }
     if (c.rankRewards.length) {
         const n = await AnimReward.countDocuments({ _id: { $in: c.rankRewards.map((r) => r.rewardId) }, eventId: c.eventId });
         if (n !== new Set(c.rankRewards.map((r) => String(r.rewardId))).size) errors.push('Une récompense de classement n’appartient pas à cet événement.');
@@ -201,7 +215,7 @@ export const loadChallenge = async (ctx: Pick<AnimCtx, 'eventId'>, challengeId: 
 };
 
 export const listChallenges = async (ctx: Pick<AnimCtx, 'eventId'>) =>
-    AnimChallenge.find({ eventId: ctx.eventId }).sort({ createdAt: -1 }).lean();
+    AnimChallenge.find({ eventId: ctx.eventId, duelMatchId: { $exists: false } }).sort({ createdAt: -1 }).lean();
 
 // ---------- create / update ----------
 
@@ -327,6 +341,16 @@ export const transition = async (
             throw new AppError('Cette étape est programmée plus tard : modifiez le calendrier ou attendez la date prévue.', 409, true, 'SCHEDULED_LATER');
         }
     }
+    if (c.format === ChallengeFormat.KNOCKOUT) {
+        if (to === ChallengeStatus.VOTING_OPEN || to === ChallengeStatus.VOTING_CLOSED) {
+            throw new AppError('Dans un tournoi, les votes ont lieu dans chaque duel.', 409, true, 'KNOCKOUT_VOTES_IN_DUELS');
+        }
+        if (to === ChallengeStatus.RESULTS_PENDING && !c.tournament?.finishedAt) {
+            throw new AppError('Le tournoi n’est pas terminé : il reste des duels.', 409, true, 'TOURNAMENT_NOT_FINISHED');
+        }
+    } else if (from === ChallengeStatus.ACTIVE && to === ChallengeStatus.RESULTS_PENDING) {
+        throw new AppError(`Passage de ${from} à ${to} impossible.`, 409, true, 'BAD_TRANSITION');
+    }
     if (to === ChallengeStatus.PROGRAMMED) {
         const event = await Event.findById(c.eventId).select('status').lean();
         if (event?.status !== EventStatus.PUBLISHED) {
@@ -334,9 +358,14 @@ export const transition = async (
         }
         const errors = await validateChallenge(c);
         if (errors.length) throw new AppError(errors.join(' '), 400, true, 'INVALID_CONFIG', { errors });
+        // Packs lock when the tournament starts and every duel takes a copy: they must exist now.
+        if (c.format === ChallengeFormat.KNOCKOUT && c.tournament?.paidVotesInDuels && allowsPaidVotes(c.voting.mode)
+            && !(await AnimVotePackage.exists({ challengeId: c._id, status: 'ACTIVE' }))) {
+            throw new AppError('Ajoutez au moins un pack de votes : chaque duel le reprendra.', 409, true, 'NO_PACKAGE');
+        }
     }
     if (to === ChallengeStatus.VOTING_OPEN) {
-        if (allowsPaidVotes(c.voting.mode) && !(await AnimVotePackage.exists({ challengeId: c._id, status: 'ACTIVE' }))) {
+        if (paidVotesOn(c) && !(await AnimVotePackage.exists({ challengeId: c._id, status: 'ACTIVE' }))) {
             throw new AppError('Ajoutez au moins un pack de votes avant d’ouvrir les votes payants.', 409, true, 'NO_PACKAGE');
         }
         if (usesJury(c.voting.mode) && !(await AnimJuryAssignment.exists({ challengeId: c._id, status: 'ACTIVE' }))) {
@@ -367,6 +396,10 @@ export const transition = async (
     await markBoardDirty(c._id);
 
     try {
+        if (to === ChallengeStatus.PROGRAMMED && updated.format === ChallengeFormat.KNOCKOUT) {
+            const { commitSeed } = await import('./tournament.service');
+            await commitSeed(updated._id);
+        }
         if (to === ChallengeStatus.VOTING_OPEN) {
             await takeSnapshot(updated, 'PHASE');
             await notifyCandidates(updated, 'anim-voting-open', `🗳️ Les votes sont ouverts — ${updated.name}`, 'Partagez votre lien de candidat pour récolter des votes.');
@@ -376,6 +409,10 @@ export const transition = async (
         } else if (to === ChallengeStatus.RESULTS_PENDING) {
             const { computeResult } = await import('./result.service');
             await computeResult(actor, updated._id);
+            if (updated.duelMatchId) {
+                const { onDuelComputed } = await import('./tournament.service');
+                await onDuelComputed(updated);
+            }
         }
     } catch (err) {
         log.error(`post-transition ${from}→${to} on ${c._id} failed: ${(err as Error).message}`);
@@ -393,7 +430,7 @@ export const autoAdvance = async (now = new Date()): Promise<number> => {
     const live = await AnimChallenge.find({
         status: { $in: [ChallengeStatus.PROGRAMMED, ChallengeStatus.REGISTRATION_OPEN, ChallengeStatus.REGISTRATION_CLOSED, ChallengeStatus.ACTIVE, ChallengeStatus.VOTING_OPEN, ChallengeStatus.VOTING_CLOSED] },
         suspendedAt: { $exists: false },
-    }).select('_id status schedule voting').lean();
+    }).select('_id status schedule voting format').lean();
     let moved = 0;
     const past = (d?: Date) => Boolean(d && new Date(d).getTime() <= now.getTime());
     for (const c of live) {
@@ -411,6 +448,7 @@ export const autoAdvance = async (now = new Date()): Promise<number> => {
                 if (!s.startsAt || past(s.startsAt)) next = ChallengeStatus.ACTIVE;
                 break;
             case ChallengeStatus.ACTIVE:
+                if (c.format === ChallengeFormat.KNOCKOUT) break; // votes happen in the duels
                 if (past(s.votingOpensAt)) next = ChallengeStatus.VOTING_OPEN;
                 break;
             case ChallengeStatus.VOTING_OPEN:
@@ -451,6 +489,10 @@ export const cancelChallenge = async (actor: Actor, challengeId: string | Types.
         subject: `⚠️ Défi annulé — ${c.name}`, body: `Le défi « ${c.name} » a été annulé. Motif : ${asSentence(reason)}`,
         data: { challengeId: String(c._id), challengeName: c.name, reason },
     })));
+    if (c.format === ChallengeFormat.KNOCKOUT) {
+        const { cancelDuels } = await import('./tournament.service');
+        await cancelDuels(actor, c._id, `Tournoi annulé : ${reason}`);
+    }
     return { challenge: await AnimChallenge.findById(c._id), refundedTransactions: refunded };
 };
 
