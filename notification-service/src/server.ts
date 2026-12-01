@@ -81,16 +81,17 @@ async function startServer() {
         // Start notification processor
         notificationProcessor.start();
 
-        // Start relance cron jobs
-        // For testing: enrollment runs first, then sender runs after a delay
-        await startRelanceEnrollmentJob();
-
-        // Wait 3 seconds for enrollment to complete before starting sender
-        setTimeout(() => {
-            startRelanceSenderJob();
-        }, 3000);
-
-        logger.info('[Server] Relance cron jobs initialized');
+        // Start relance cron jobs in the background: the first enrollment pass goes through every
+        // parrain and takes about a minute on prod. Awaiting it here kept the port closed that long
+        // after every restart, and members' bell/inbox calls failed meanwhile (2026-11-30: ~2,700
+        // refused calls across the day's restarts). Order kept: enrollment first, sender 3 s later.
+        void (async () => {
+            await startRelanceEnrollmentJob();
+            setTimeout(() => {
+                startRelanceSenderJob();
+            }, 3000);
+            logger.info('[Server] Relance cron jobs initialized');
+        })().catch(err => logger.error('[Server] Relance jobs failed to start:', err));
 
         // Relance packs bought with the SBC balance and interrupted between the
         // debit and the crediting: credited ones are kept, the rest refunded.
