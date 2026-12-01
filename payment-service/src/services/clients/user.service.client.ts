@@ -144,7 +144,10 @@ class UserServiceClient {
                 throw new AppError(response.data?.message || 'User Service request failed', response.status || 500);
             }
         } catch (error: any) {
-            log.error(`Error calling User Service at ${url}:`, error.response?.data || error.message);
+            // A 404 is an answer (e.g. find-by-email/phone: no such member), not a failure: ~4,000 a day
+            // were logged as errors and buried the real ones.
+            if (error.response?.status === 404) log.debug(`User Service 404 at ${url}: ${error.response?.data?.message ?? 'not found'}`);
+            else log.error(`Error calling User Service at ${url}:`, error.response?.data || error.message);
             const errorMessage = error.response?.data?.message || error.message || 'User Service communication error';
             const errorStatus = error.response?.status;
             throw new AppError(errorMessage, errorStatus || 503);

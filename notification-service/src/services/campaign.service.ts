@@ -115,8 +115,9 @@ class CampaignService {
     private async estimateTargetCount(userId: string, filter: TargetFilter): Promise<number> {
         try {
             // Get referrals for this user - pass date filters to DB level for performance
-            const dateFrom = filter.registrationDateFrom?.toISOString() || undefined;
-            const dateTo = filter.registrationDateTo?.toISOString() || undefined;
+            // The filter comes from the request body: its dates are strings, not Date objects.
+            const dateFrom = filter.registrationDateFrom ? new Date(filter.registrationDateFrom).toISOString() : undefined;
+            const dateTo = filter.registrationDateTo ? new Date(filter.registrationDateTo).toISOString() : undefined;
             const allReferrals = await userServiceClient.getReferralsForCampaign(userId, dateFrom, dateTo);
 
             // Apply filters (date filter already applied at DB level)
