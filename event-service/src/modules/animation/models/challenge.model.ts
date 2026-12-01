@@ -1,6 +1,6 @@
 import mongoose, { Document, Schema, Types } from 'mongoose';
 import {
-    CandidateStatus, ChallengeStatus, FreeVotePeriod, ParticipationMode, ScoringMethod,
+    CandidateStatus, ChallengeFormat, ChallengeStatus, FreeVotePeriod, ParticipationMode, ScoringMethod,
     TieRule, VoterScope, VotingMode,
 } from '../types';
 
@@ -56,6 +56,8 @@ export interface IAnimChallenge extends Document {
         /** A candidate may not buy votes for themselves unless allowed. */
         selfVoteAllowed: boolean;
         showVoteCounts: boolean;
+        /** A tournament duel without paid votes (the organiser's choice): packs and purchases are off. */
+        noPaid?: boolean;
     };
     scoring: {
         method: ScoringMethod;
@@ -67,6 +69,26 @@ export interface IAnimChallenge extends Document {
     /** Rewards handed to ranks when the result is frozen. */
     rankRewards: { rank: number; rewardId: Types.ObjectId }[];
     parentChallengeId?: Types.ObjectId;
+    /** LEADERBOARD (one ranking) or KNOCKOUT (a bracket of duels). */
+    format: ChallengeFormat;
+    tournament?: {
+        paidVotesInDuels: boolean;
+        thirdPlaceMatch: boolean;
+        duelMinutes: number;
+        /** sha256(seed), published when the challenge is programmed, before anyone signs up. */
+        seedCommitment?: string;
+        seed?: string;
+        committedAt?: Date;
+        drawnAt?: Date;
+        /** Candidate ids sorted by number: the draw's input. */
+        entrants?: Types.ObjectId[];
+        /** The drawn order (bracket positions). */
+        order?: Types.ObjectId[];
+        size?: number;
+        finishedAt?: Date;
+    };
+    /** Set on a tournament duel: the bracket match it decides (parentChallengeId = the tournament). */
+    duelMatchId?: Types.ObjectId;
     /** Atomic counter for candidate numbers. */
     candidateSeq: number;
     counters: {
@@ -127,6 +149,7 @@ const ChallengeSchema = new Schema<IAnimChallenge>({
         },
         selfVoteAllowed: { type: Boolean, default: false },
         showVoteCounts: { type: Boolean, default: true },
+        noPaid: { type: Boolean },
     },
     scoring: {
         method: { type: String, enum: Object.values(ScoringMethod), default: ScoringMethod.VOTES },
@@ -137,6 +160,21 @@ const ChallengeSchema = new Schema<IAnimChallenge>({
     tieRule: { type: String, enum: Object.values(TieRule), default: TieRule.EARLIEST_TO_REACH },
     rankRewards: [{ rank: Number, rewardId: Schema.Types.ObjectId, _id: false }],
     parentChallengeId: { type: Schema.Types.ObjectId },
+    format: { type: String, enum: Object.values(ChallengeFormat), default: ChallengeFormat.LEADERBOARD },
+    tournament: {
+        paidVotesInDuels: { type: Boolean, default: false },
+        thirdPlaceMatch: { type: Boolean, default: false },
+        duelMinutes: { type: Number, default: 5, min: 1, max: 240 },
+        seedCommitment: String,
+        seed: String,
+        committedAt: Date,
+        drawnAt: Date,
+        entrants: [Schema.Types.ObjectId],
+        order: [Schema.Types.ObjectId],
+        size: Number,
+        finishedAt: Date,
+    },
+    duelMatchId: { type: Schema.Types.ObjectId },
     candidateSeq: { type: Number, default: 0 },
     counters: {
         candidates: { type: Number, default: 0 },

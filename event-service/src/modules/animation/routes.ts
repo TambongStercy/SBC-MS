@@ -29,6 +29,7 @@ import * as results from './services/result.service';
 import * as team from './services/team.service';
 import * as stats from './services/stats.service';
 import * as fraud from './services/fraud.service';
+import * as tournament from './services/tournament.service';
 import { BOARD_CHANNEL, computeEntries, getBoard } from './services/board.service';
 import { ExportFormat, ExportKind, streamExport } from './services/export.service';
 import { AdminFilters, dateMatch, parseAdminFilters } from '../../utils/admin-filters';
@@ -69,7 +70,8 @@ publicRouter.get('/events/:slug/challenges', h(async (req) => {
     const event = await Event.findOne({ slug: req.params.slug, status: { $in: [EventStatus.PUBLISHED, EventStatus.SUSPENDED, EventStatus.COMPLETED] } }).select('_id title slug').lean();
     if (!event) throw new AppError('Événement introuvable.', 404);
     const list = await AnimChallenge.find({ eventId: event._id, status: { $in: PUBLIC_STATUSES }, parentChallengeId: { $exists: false } }).sort({ createdAt: 1 }).lean();
-    const children = await AnimChallenge.find({ eventId: event._id, status: { $in: PUBLIC_STATUSES }, parentChallengeId: { $exists: true } }).lean();
+    // Run-offs are listed; tournament duels are reached from their bracket.
+    const children = await AnimChallenge.find({ eventId: event._id, status: { $in: PUBLIC_STATUSES }, parentChallengeId: { $exists: true }, duelMatchId: { $exists: false } }).lean();
     const publicRewards = await AnimReward.find({ eventId: event._id, status: { $in: ['ACTIVE', 'EXHAUSTED', 'CLOSED'] } })
         .select('name description imageFileId type customTypeLabel estimatedValue currency quantity quantityAwarded conditionsText challengeId status').lean();
     return { event, challenges: [...list, ...children].map((c) => publicChallenge(c)), rewards: publicRewards };
@@ -178,6 +180,13 @@ publicRouter.get('/challenges/:id/stream', async (req: Request, res: Response, n
         next(err);
     }
 });
+
+/** A tournament's bracket: rounds, duels, live scores (when counts are shown) and the draw's proof. */
+publicRouter.get('/challenges/:id/bracket', h(async (req, res) => {
+    const c = await loadPublicChallenge(req.params.id);
+    res.setHeader('Cache-Control', 'public, max-age=3');
+    return tournament.bracketView(c._id);
+}));
 
 publicRouter.get('/challenges/:id/result', h(async (req) => {
     const c = await loadPublicChallenge(req.params.id);
@@ -340,6 +349,17 @@ manageRouter.post('/challenges/:cid/transition', R(Perm.TRANSITION), h(async (re
     await challenges.loadChallenge(ctx, req.params.cid);
     return challenges.transition(ctx, req.params.cid, req.body?.to, { reason: req.body?.reason, manual: true });
 }));
+// tournament (KNOCKOUT)
+manageRouter.get('/challenges/:cid/bracket', R(Perm.VIEW), h(async (req) => {
+    const c = await challenges.loadChallenge(ctxOf(req), req.params.cid);
+    return tournament.bracketView(c._id, { manage: true });
+}));
+manageRouter.post('/challenges/:cid/tournament/draw', R(Perm.TRANSITION), h(async (req) => tournament.drawBracket(ctxOf(req), req.params.cid)));
+manageRouter.post('/challenges/:cid/matches/:mid/open', R(Perm.LIVE), h(async (req) =>
+    tournament.openDuel(ctxOf(req), req.params.cid, req.params.mid, { minutes: req.body?.minutes })));
+manageRouter.post('/challenges/:cid/matches/:mid/close', R(Perm.LIVE), h(async (req) =>
+    tournament.closeDuelNow(ctxOf(req), req.params.cid, req.params.mid)));
+
 manageRouter.post('/challenges/:cid/cancel', R(Perm.CANCEL), h(async (req) => {
     const ctx = ctxOf(req);
     await challenges.loadChallenge(ctx, req.params.cid);
