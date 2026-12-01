@@ -65,4 +65,27 @@ describe('member activation check', () => {
             f.restore();
         }
     });
+    it('a typed reference that matches no SBC payment: honest answer, no case, unless money was taken', async () => {
+        const f = mockFetch({
+            '/payins/lookup': () => ({ status: 404, json: { success: false, message: 'not found' } }),
+            '127.0.0.1:9/api/notifications': () => ({ json: { success: true } }),
+            '127.0.0.1:9/api/users': () => ({ json: { success: true, data: [] } }),
+        });
+        try {
+            const r = await check({ reference: '0612345678' });
+            expect(r.status).toBe(200);
+            expect(r.body.data).toMatchObject({ result: 'unknown_reference', ticketId: null, canReportDebit: true });
+            expect(r.body.data.message).toMatch(/Aucun de vos paiements SBC/);
+            expect(r.body.data.message).not.toMatch(/introuvable chez l’opérateur/);
+            expect(await Case.countDocuments()).toBe(0);
+            expect(await Ticket.countDocuments()).toBe(0);
+            const debited = await check({ reference: '0612345678', moneyDebited: true });
+            expect(debited.body.data.result).toBe('unknown_reference');
+            expect(debited.body.data.ticketId).toBeTruthy();
+            expect((await Case.findOne().lean())!.summary).toMatch(/aucun paiement SBC/);
+            expect(await Ticket.countDocuments()).toBe(1);
+        } finally {
+            f.restore();
+        }
+    });
 });

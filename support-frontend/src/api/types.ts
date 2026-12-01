@@ -36,7 +36,7 @@ export interface EnrollStart {
 
 // ── Recheck (CONTRACT §2.2) ─────────────────────────────────────────────
 
-export type RecheckOutcome = 'confirmed' | 'pending' | 'not_found' | 'failed' | 'provider_unavailable' | 'not_finished';
+export type RecheckOutcome = 'confirmed' | 'pending' | 'not_found' | 'failed' | 'provider_unavailable' | 'not_finished' | 'unknown_reference';
 
 export interface RecheckResult {
   result: RecheckOutcome;

@@ -85,9 +85,10 @@ export const BUSINESS_STATUS: Record<BusinessStatus, { label: string; tone: Tone
 export const RECHECK_RESULT: Record<RecheckOutcome, { label: string; tone: Tone; help: string }> = {
   confirmed: { label: 'Confirmé', tone: 'success', help: 'Le prestataire confirme le paiement. Le traitement normal a été rejoué.' },
   pending: { label: 'En attente', tone: 'warning', help: 'Le prestataire n’a pas encore de réponse finale. Une nouvelle vérification est planifiée.' },
-  not_found: { label: 'Introuvable', tone: 'danger', help: 'Le prestataire ne connaît pas cette référence. Rien n’a été activé.' },
+  not_found: { label: 'Introuvable', tone: 'danger', help: 'Introuvable : si le prestataire est « unknown », la référence ne correspond à aucun paiement SBC et aucun prestataire n’a été interrogé (souvent un numéro de téléphone) ; sinon le prestataire ne connaît pas ce paiement. Rien n’a été activé.' },
   failed: { label: 'Échoué', tone: 'danger', help: 'Le prestataire indique un échec.' },
   provider_unavailable: { label: 'Prestataire indisponible', tone: 'warning', help: 'Le prestataire n’a pas répondu. Rien n’a changé ; réessayez plus tard.' },
+  unknown_reference: { label: 'Référence inconnue de SBC', tone: 'warning', help: 'La référence donnée par le membre ne correspond à aucun de ses paiements SBC : aucun prestataire n’a été interrogé. Le membre dit avoir été débité : vérifiez chez l’opérateur avec son numéro et l’identifiant de transaction de son SMS.' },
   not_finished: { label: 'Paiement non terminé', tone: 'neutral', help: 'Le paiement n’a jamais été envoyé à un opérateur : le membre dit avoir été débité quand même. Vérifiez auprès de l’opérateur.' },
 };
 
