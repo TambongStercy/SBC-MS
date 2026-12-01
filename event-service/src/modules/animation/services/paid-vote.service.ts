@@ -13,7 +13,7 @@ import { AnimResult } from '../models/reward.model';
 import { AnimVote, AnimVotePackage, AnimVoteRefund, AnimVoteTransaction, IAnimVoteTransaction } from '../models/vote.model';
 import {
     CandidateStatus, ChallengeStatus, FraudReview, RuleTrigger, TeamRole, VoteKind, VoteStatus, VoteTxStatus,
-    allowsPaidVotes,
+    allowsPaidVotes, paidVotesOn,
 } from '../types';
 import { Actor, SYSTEM_ACTOR, audit } from '../lib/audit';
 import { assertCanVote, assertVotingOpen, hashSignal, loadVotable, throttle } from './vote.service';
@@ -49,7 +49,7 @@ export const startPurchase = async (args: {
     }
 
     const { challenge, candidate } = await loadVotable(args.challengeId, args.candidateId);
-    if (!allowsPaidVotes(challenge.voting.mode)) throw new AppError('Ce défi n’a pas de votes payants.', 409, true, 'NO_PAID_VOTES');
+    if (!paidVotesOn(challenge)) throw new AppError('Ce défi n’a pas de votes payants.', 409, true, 'NO_PAID_VOTES');
     await assertVotingOpen(challenge);
     if (!challenge.voting.selfVoteAllowed && String(candidate.userId) === args.userId) {
         throw new AppError('Vous ne pouvez pas acheter des votes pour vous-même.', 403, true, 'SELF_VOTE');

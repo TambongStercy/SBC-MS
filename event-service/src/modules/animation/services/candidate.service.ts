@@ -64,6 +64,8 @@ export const register = async (userId: string, challengeId: string, body: Record
         throw new AppError('Les inscriptions ne sont pas ouvertes.', 409, true, 'REGISTRATION_CLOSED');
     }
     if (challenge.suspendedAt) throw new AppError('Ce défi est suspendu.', 409, true, 'SUSPENDED');
+    const { assertBracketOpen } = await import('./tournament.service');
+    assertBracketOpen(challenge);
     const event = await Event.findById(challenge.eventId).select('status').lean();
     if (event?.status !== EventStatus.PUBLISHED) throw new AppError('Cet événement n’est pas ouvert.', 409, true, 'EVENT_CLOSED');
     await assertCanParticipate(challenge, userId);
@@ -267,6 +269,8 @@ export const addCandidateByOrganizer = async (ctx: AnimCtx, challengeId: string,
     if (statusIndex(challenge.status) >= statusIndex(ChallengeStatus.VOTING_CLOSED) || challenge.status === ChallengeStatus.CANCELLED) {
         throw new AppError('Trop tard pour ajouter un candidat.', 409);
     }
+    const { assertBracketOpen } = await import('./tournament.service');
+    assertBracketOpen(challenge);
     const userId = String(body.userId ?? '');
     if (!Types.ObjectId.isValid(userId)) throw new AppError('Choisissez le compte SBC du candidat.', 400);
     if (await AnimJuryAssignment.exists({ challengeId: challenge._id, userId, status: 'ACTIVE' })) {

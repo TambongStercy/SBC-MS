@@ -2094,6 +2094,39 @@ hand-started process (it holds port 3009) and stop it, make sure
 `sbclove-service/.env` has the same `JWT_SECRET` as `user-service/.env`, and run
 `npm install` there if `node_modules` is missing (see the section above).
 
+### SBC Event « Animation & Engagement »: présents and tournaments (2026-12-01)
+
+Rufus's voice note (rewards for ticket buyers + a mini competition per event) is the
+`modules/animation` engine (on prod since 2026-10-03). Two additions, decided 2026-12-01:
+- **« Présents uniquement » (`PRESENT`)** for a challenge's vote (`voting.voterScope`), its sign-ups
+  (`participation.mode`) and a reward's eligibility: only members whose ticket was scanned
+  (`CHECKED_IN`). Refusal 403 `PRESENCE_REQUIRED`; the scan clears the cached « not eligible »
+  answer. `GET …/manage/events/:eventId/challenges/:cid/vote-qr` = the QR for a screen at the venue.
+  A `CHALLENGE_RANK` rule made outside a challenge is refused (`RANK_REWARD_IN_CHALLENGE`): only
+  `challenge.rankRewards` awards ranks. Check: `src/scripts/check-animation-present.ts`.
+- **Tournaments (`format: KNOCKOUT`, « 8e de finale »)**, `services/tournament.service.ts`, model
+  `AnimMatch` (`anim_matches`).
+  - **Draw:** random, commit–reveal. `sha256(seed)` is stored when the challenge is programmed; the
+    seed is published at the draw. It is `drawWinners` over the candidates sorted by number, with
+    byes on even slots first. There is no redraw, and nobody joins after it (`BRACKET_DRAWN`).
+  - **Duels:** each duel is a child challenge (`parentChallengeId` + `duelMatchId`), so votes, packs,
+    jury, fraud checks and the live board are the engine's own.
+    - The organiser opens it (`…/matches/:mid/open {minutes}`); it closes by the schedule or
+      `…/close`.
+    - Its result is computed and frozen automatically; the winner moves on. A tie to decide or a
+      fraud flag waits for the organiser on the duel's page.
+  - **Organiser options:**
+    - paid votes in duels (`tournament.paidVotesInDuels`; off = `voting.noPaid`, and packs must
+      exist before programming);
+    - a third-place match;
+    - duel length;
+    - who decides a tie: first to the score, the jury or the organiser.
+  - **Ranking:** after the last duel the tournament goes ACTIVE → RESULTS_PENDING by itself, ranked
+    from the bracket (1, 2, 3–4 or 3 shared, 5 for quarter losers…). `rankRewards` work as usual at
+    the freeze.
+  - **Visibility:** duels are hidden from the event's and the organiser's challenge lists.
+  - Public `GET …/public/challenges/:id/bracket`. Check: `src/scripts/check-animation-tournament.ts` (48).
+
 ### SBC Impact Challenge v2 (event-service `modules/impact`, Phase 1, 2026-11-23)
 
 The multi-stage contest of the cahier des charges (qualification → 20 candidates → weeks 1–3 →
