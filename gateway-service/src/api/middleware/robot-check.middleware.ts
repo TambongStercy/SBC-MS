@@ -205,10 +205,28 @@ export const robotCheck = async (req: Request, res: Response, next: NextFunction
     try { count(req, action, outcome, memberOf(req)); } catch { /* counting never blocks */ }
     if (outcome !== 'valid' && refusesAction(mode, action)) {
         robotStats.refused++;
-        return res.status(403).json({ success: false, code: 'ROBOT_CHECK_FAILED', message: 'La vérification de sécurité a échoué. Rechargez la page puis réessayez.' });
+        const outdated = isOutdatedMemberApp(req, action, outcome);
+        return res.status(403).json({
+            success: false,
+            code: 'ROBOT_CHECK_FAILED',
+            ...(outdated ? { reason: 'APP_OUTDATED' } : {}),
+            message: outdated ? OUTDATED_APP_MESSAGE : 'La vérification de sécurité a échoué. Rechargez la page puis réessayez.',
+        });
     }
     return next();
 };
+
+/**
+ * A member-app copy from before the 2026-11-30 release sends neither the answer nor `X-SBC-Client`
+ * (both came with that release). Phones kept such copies open for days: ~1,200 sign-ins a day were
+ * refused as `missing` with no client header (prod, 2026-12-01). The old copy shows our `message`
+ * as-is, and « Rechargez la page » meant nothing in the home-screen app, which has no reload
+ * button: closing SBC and opening it again loads the current version.
+ * Only member actions: the desk and the admin never send `X-SBC-Client`.
+ */
+export const OUTDATED_APP_MESSAGE = 'Votre application SBC n’est pas à jour. Fermez complètement SBC (retirez-la des applications récentes ou fermez l’onglet), puis rouvrez-la et réessayez.';
+export const isOutdatedMemberApp = (req: Request, action: string, outcome: RobotOutcome): boolean =>
+    outcome === 'missing' && action !== 'desk_login' && action !== 'admin_login' && !header(req, 'x-sbc-client');
 
 export const _robotBuffer = buffer;
 

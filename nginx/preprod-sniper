@@ -115,7 +115,12 @@ server {
     }
 
     # Preprod Web App (React)
+    # The page itself must never be reused from a phone's cache (it names the current build's
+    # .js files): `expires -1` = Cache-Control: no-cache, so every open asks (304 when unchanged).
+    # Without it phones ran the pre-release app for days after 2026-11-30 and every sign-in was
+    # refused by the robot check. Hashed .js/.css keep their month below.
     location / {
+        expires -1;
         try_files $uri $uri/ /index.html;
     }
 

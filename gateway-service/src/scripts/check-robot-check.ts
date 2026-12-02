@@ -61,6 +61,8 @@ const main = async () => {
     const srv = app.listen(0);
     const base = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
     const post = (path: string, headers: Record<string, string> = {}) => fetch(`${base}${path}`, { method: 'POST', headers: { 'User-Agent': CHROME_ANDROID, 'X-SBC-Client': 'web', ...headers }, body: '{}' });
+    /** An app copy from before the 2026-11-30 release: no X-SBC-Client header. */
+    const postOld = (path: string, headers: Record<string, string> = {}) => fetch(`${base}${path}`, { method: 'POST', headers: { 'User-Agent': CHROME_ANDROID, ...headers }, body: '{}' });
     /** What the web app does: fetch a challenge, solve it, send it base64-encoded. */
     const solve = async () => {
         const c = await (await fetch(`${base}/api/altcha/challenge`)).json() as any;
@@ -145,7 +147,16 @@ const main = async () => {
     process.env.ROBOT_CHECK = 'enforce';
     r = await post('/api/users/login');
     const body: any = await r.json();
-    check('enforce: missing → 403 ROBOT_CHECK_FAILED, French message', r.status === 403 && body.code === 'ROBOT_CHECK_FAILED' && /vérification/.test(body.message));
+    check('enforce: missing → 403 ROBOT_CHECK_FAILED, French message', r.status === 403 && body.code === 'ROBOT_CHECK_FAILED' && /vérification/.test(body.message) && !body.reason);
+    // an app copy from before the release sends neither the answer nor X-SBC-Client: tell it to close and reopen
+    r = await postOld('/api/users/login');
+    const old: any = await r.json();
+    check('enforce: missing + no X-SBC-Client → APP_OUTDATED, « Fermez complètement SBC »', r.status === 403 && old.code === 'ROBOT_CHECK_FAILED' && old.reason === 'APP_OUTDATED' && /Fermez complètement SBC/.test(old.message));
+    r = await postOld('/api/support/desk/auth/login');
+    const desk: any = await r.json();
+    check('enforce: desk sign-in without the header keeps the generic message', r.status === 403 && !desk.reason && /Rechargez/.test(desk.message));
+    r = await postOld('/api/users/login', { 'X-SBC-Altcha': forged });
+    check('enforce: a forged answer without the header is not called outdated', r.status === 403 && !(await r.json() as any).reason);
     check('enforce: forged → 403', (await post('/api/users/login', { 'X-SBC-Altcha': forged })).status === 403);
     const s3 = await solve();
     check('enforce: valid → passes', (await post('/api/users/register', { 'X-SBC-Altcha': s3.header })).status === 200);
