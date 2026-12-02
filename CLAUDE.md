@@ -1849,6 +1849,20 @@ day 1 to everyone waiting, however old.
   `smsEnabled: false`. Each conversion is a row in
   `sbc_notifications.relancecreditadjustments` (`kind: 'sms_to_email'`, the
   pack `sessionIds`, country). Any future manual credit change goes there too.
+- **SMS goes through QueenSMS: `SMS_PROVIDER=queensms` (found 2026-12-03).**
+  - The code default is `twilio`, and prod's `.env` never set `SMS_PROVIDER`. Twilio has
+    no `TWILIO_PHONE_NUMBER`, so every relance SMS was refused before leaving.
+  - Scale: about 450–670 refusals a day, at least a week of logs, 0 sent. The credit was
+    refunded each time, so the parrains' balances stayed whole.
+  - Fixed on prod 2026-12-03 (`.env.bak-20261203-smsprovider`); the first sender pass
+    (07:00 Douala) had 21/21 accepted by QueenSMS. Preprod still defaults
+    to Twilio on purpose: the QueenSMS account is prod's and sends real SMS.
+  - QueenSMS (`https://api.queensms.net/v1/sms.php`, form POST) validates the request
+    before the key. A probe with `mobiles=000` is answered "Blacklisted mobile number"
+    with no SMS sent, and its reply shows the account `balance`. Success is
+    `responsecode: 1`.
+  - Only relance sends SMS (no `channel: sms` notifications), so the QueenSMS balance
+    must cover the SMS credits SBC has sold.
 - **Campaign suggestion:** `GET /api/relance/campaigns/suggestion` returns
   `{ period, from, to, count, affordable }` or `null`: unpaid filleuls not
   already in a journey, in the last 30 days, else the busiest calendar month of
