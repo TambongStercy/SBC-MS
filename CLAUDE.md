@@ -337,6 +337,15 @@ routes `/users/admin/login`, `/login/email-code`, `/login/enroll/{start,confirm}
     (`/withdrawals/admin/user`), direct payouts (`/withdrawals/admin/direct`,
     `/payouts/initiate`, `/payouts/test`), approve, bulk-approve and manual-complete.
     Reject and manual-fail are not guarded.
+  - **Manual activation (« Récupération de paiement », 2026-12-02, Sterling):** `create-manual-intent`
+    (`manual_activation`) and `recover-payment-intent` (`manual_recovery`) need the code too. From the
+    2026-11-30 release to 2026-12-02 they demanded a provider-confirmed reference, which blocked the
+    admin (MoneyFusion, cash, agents). Now the reference is optional and an unconfirmed one activates;
+    still refused: a reference already used (409 `REF_ALREADY_USED`, every reference given is claimed
+    once in `manualrefclaims`) and a payment the provider says is another account's (422
+    `PAID_FOR_ANOTHER_ACCOUNT`). The intent records `metadata.providerVerification`
+    (`verified`, `result`, `reason`: `NO_REFERENCE`, `PROVIDER_NOT_CONFIRMED`, `AMOUNT_TOO_LOW`…), so
+    unverified activations can be listed. Check: `check-support-money.ts` (16), (29).
   - **How it is checked:** the code travels in the body (`adminCode` or `adminBackupCode`) and is
     stripped before the handler. user-service `stepUp` checks it against the admin's
     authenticator: used once, the same lockout as sign-in, a backup code is e-mailed.

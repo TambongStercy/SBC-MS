@@ -3,6 +3,7 @@ import { PaymentController } from '../controllers/payment.controller';
 import { validatePaymentIntent, validatePaymentDetails } from '../middleware/validation';
 import { authenticate, requireAdmin, requireServiceCaller } from '../middleware/auth.middleware';
 import { requireSsoScope } from '../middleware/sso-auth.middleware';
+import { requireAdminStepUp } from '../middleware/admin-step-up.middleware';
 import adminController from '../controllers/admin.controller';
 import { sbcLiveRefundController } from '../controllers/sbc-live-refund.controller';
 import { conversionSummary, failureCsv, failureList, paymentAlerts } from '../../services/payment-conversion.service';
@@ -32,12 +33,12 @@ adminRouter.post('/reprocess-feexpay-payments/user/:userId', paymentController.a
 // Live gateway balances from payment providers
 adminRouter.get('/gateway-balances/live', adminController.getGatewayBalances);
 
-// Manual payment intent creation for recovery
-adminRouter.post('/create-manual-intent', paymentController.createManualPaymentIntent);
+// Manual payment intent creation for recovery (activation). Needs the admin's own code (2026-12-02).
+adminRouter.post('/create-manual-intent', requireAdminStepUp('manual_activation'), paymentController.createManualPaymentIntent);
 
 // Search and recover existing payment intents
 adminRouter.get('/search-payment-intent/:reference', paymentController.searchPaymentIntent);
-adminRouter.post('/recover-payment-intent', paymentController.recoverExistingPaymentIntent);
+adminRouter.post('/recover-payment-intent', requireAdminStepUp('manual_recovery'), paymentController.recoverExistingPaymentIntent);
 
 // SBC Live refund queue — admin approves/rejects refund requests filed by SBC Live
 // (or by SBC admin directly). See SbcLiveRefundService for the policy.
