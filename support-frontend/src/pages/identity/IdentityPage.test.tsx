@@ -33,7 +33,7 @@ describe('identity review', () => {
       'GET /identity/v1/images/id_front': { raw: new Blob(['jpg']) },
       'GET /identity/v1/images/selfie': { raw: new Blob(['jpg']) },
       'POST /auth/reauth': { data: { reauthToken: 'rt-id' } },
-      'POST /identity/v1/decision': { data: { ...row, status: 'approved' } },
+      'POST /identity/v1/decision': { data: { ...row, status: 'approved', holdRelease: { result: 'released', at: '2026-12-02T20:00:00Z' } } },
     });
     renderWithProviders(<App />, { path: '/identites' });
     expect(m.find('GET', '/identity')[0]?.query.get('status') ?? (await waitFor(() => m.find('GET', '/identity')[0].query.get('status')))).toBe('open');
@@ -45,6 +45,7 @@ describe('identity review', () => {
     expect(await screen.findByRole('img', { name: 'Selfie' })).toHaveAttribute('src', 'blob:photo');
     expect(m.find('GET', '/identity/v1/images/id_front')).toHaveLength(1);
 
+    expect(screen.getByText(/Accepter lève aussi la retenue anti-fraude/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Accepter' }));
     const dialog = await screen.findByRole('dialog', { name: 'Accepter cette identité' });
     fireEvent.change(within(dialog).getByLabelText(/Ce que vous avez vérifié/), { target: { value: 'Pièce lisible, même visage en appel vidéo' } });
@@ -56,7 +57,7 @@ describe('identity review', () => {
     const call = m.find('POST', '/identity/v1/decision')[0];
     expect(call.headers.get('x-reauth-token')).toBe('rt-id');
     expect(call.body).toEqual({ decision: 'approved', reason: 'Pièce lisible, même visage en appel vidéo' });
-    expect(await screen.findByText('Identité acceptée. Le membre est prévenu.')).toBeInTheDocument();
+    expect(await screen.findByText('Identité acceptée, retraits débloqués. Le membre est prévenu.')).toBeInTheDocument();
   });
 
   it('a views verifier does not see « Identités » and cannot open it', async () => {

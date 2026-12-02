@@ -99,8 +99,12 @@ function Review({ v }: { v: IdentityDetail }) {
 
   const decide = async (decision: 'approved' | 'refused', reason: string) => {
     const token = await reauth({ title: decision === 'approved' ? 'Accepter l’identité' : 'Refuser l’identité', description: 'Entrez le code de votre application d’authentification.' });
-    await identityApi.decide(v.id, decision, reason, token);
-    toast.success(decision === 'approved' ? 'Identité acceptée. Le membre est prévenu.' : 'Vérification refusée. Le membre est prévenu.');
+    const done = await identityApi.decide(v.id, decision, reason, token);
+    if (decision === 'approved' && done?.holdRelease?.result === 'failed') {
+      toast.error('Identité acceptée, mais la retenue n’a pas pu être levée : utilisez « Libérer le compte » sur la fiche du membre.');
+    } else {
+      toast.success(decision === 'approved' ? (done?.holdRelease?.result === 'released' ? 'Identité acceptée, retraits débloqués. Le membre est prévenu.' : 'Identité acceptée. Le membre est prévenu.') : 'Vérification refusée. Le membre est prévenu.');
+    }
     await qc.invalidateQueries({ queryKey: ['identity'] });
   };
 
@@ -135,6 +139,13 @@ function Review({ v }: { v: IdentityDetail }) {
               <div className="rounded-lg bg-surface-2 p-3">
                 <p>{v.status === 'approved' ? 'Acceptée' : 'Refusée'} par {v.decidedBy?.name ?? '—'}, le {formatDateTime(v.decidedAt)}</p>
                 {v.decisionReason && <p className="mt-1 text-fg-muted">{v.decisionReason}</p>}
+                {v.holdRelease && (
+                  <p className="mt-1" data-testid="hold-release">
+                    {v.holdRelease.result === 'released' ? 'Retenue anti-fraude levée : le membre peut retirer.'
+                      : v.holdRelease.result === 'not_held' ? 'Le membre n’était plus retenu par le moteur de fraude.'
+                        : `Déblocage automatique impossible (${v.holdRelease.code ?? 'erreur'}) : utilisez « Libérer le compte » sur la fiche du membre.`}
+                  </p>
+                )}
               </div>
             )}
           </PanelBody>
@@ -175,7 +186,7 @@ function Review({ v }: { v: IdentityDetail }) {
         {open && (
           <Panel>
             <PanelBody className="space-y-3 text-sm">
-              <p className="text-fg-muted">Vérifiez que la pièce est lisible et valide, que le selfie montre la même personne, et que le nom correspond au compte. Accepter ne débloque rien : la libération ou la réinitialisation se demande ensuite depuis la fiche du membre.</p>
+              <p className="text-fg-muted">Vérifiez que la pièce est lisible et valide, que le selfie montre la même personne, et que le nom correspond au compte. {v.purpose === 'fraud_hold' ? 'Accepter lève aussi la retenue anti-fraude : le membre pourra retirer aussitôt.' : 'Accepter ne débloque rien : la réinitialisation ou le changement se demande ensuite depuis la fiche du membre.'}</p>
               <div className="flex flex-col gap-2 sm:flex-row">
                 <Button className="flex-1" onClick={() => setDeciding('approved')}>Accepter</Button>
                 <Button className="flex-1" variant="danger" onClick={() => setDeciding('refused')}>Refuser</Button>

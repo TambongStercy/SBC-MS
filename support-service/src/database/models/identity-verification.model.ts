@@ -25,6 +25,8 @@ export interface IIdentityVerification {
     decidedAt?: Date | null;
     decisionReason?: string | null;
     imagesDeletedAt?: Date | null;
+    /** fraud_hold only (2026-12-02): what approving did to the fraud-engine hold. */
+    holdRelease?: { result: 'released' | 'not_held' | 'failed'; at: Date; code?: string | null } | null;
     createdAt?: Date;
     updatedAt?: Date;
 }
@@ -46,6 +48,7 @@ const IdentityVerificationSchema = new Schema<IIdentityVerification>({
     decidedAt: { type: Date, default: null },
     decisionReason: { type: String, default: null, maxlength: 2000 },
     imagesDeletedAt: { type: Date, default: null },
+    holdRelease: { type: new Schema({ result: String, at: Date, code: String }, { _id: false }), default: null },
 }, { timestamps: true, minimize: false });
 
 IdentityVerificationSchema.index({ status: 1, createdAt: -1 });

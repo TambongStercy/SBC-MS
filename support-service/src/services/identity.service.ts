@@ -6,6 +6,7 @@ import { badRequest, conflict, notFound } from '../utils/errors';
 import { audit } from './audit.service';
 import { decideL3, getL3, imageL3, KYC_KINDS, KycKind, KycL3Request, KycPurpose, submitL3 } from './clients/kyc.client';
 import { getSupportMember } from './clients/user.client';
+import { getRiskMember, releaseRiskMember, riskConnected } from './clients/risk.client';
 import { notifyAgents, notifyMember } from './notifier.service';
 import { notifyManagers } from './ntfy.service';
 import { assertInTeam, assertNoConflict, memberCountry, teamFilter } from './scope.service';
@@ -19,8 +20,10 @@ import { sendEmail } from './clients/notification.client';
  *   - someone says they lost their account details (`lost_access`; also from a guest request).
  * Any support agent reviews it (`identity.review`). The automatic checks on the secondary server
  * are hints. Images: deleted there 30 days after the decision; the decision is kept 12 months.
- * Approving proves identity, nothing more: the release, the reset or the contact change is still
- * its own request with its own approval.
+ * Approving proves identity. For `fraud_hold` it also lifts the fraud-engine hold at once (decided
+ * 2026-12-02: a verified member was asked to verify again at every withdrawal, because the release
+ * was a separate two-person request nobody started). The reset and the contact change are still
+ * their own request with their own approval.
  */
 
 type Ctx = { ip?: string; userAgent?: string };
@@ -140,6 +143,7 @@ function memberView(v: IIdentityVerification & { _id: unknown }) {
     return {
         id: String(v._id), purpose: v.purpose, ticketId: v.ticketId ? String(v.ticketId) : null,
         status: v.status === 'checked' ? 'pending' : v.status, submittedAt: v.createdAt ?? null, decidedAt: v.decidedAt ?? null,
+        holdRelease: v.holdRelease?.result ?? null,
     };
 }
 
@@ -187,6 +191,7 @@ const deskRow = (v: IIdentityVerification & { _id: unknown }) => ({
     hints: (v.hints ?? []).map((code) => ({ code, text: HINT_TEXT[code] ?? code })),
     submittedAt: v.createdAt, decidedAt: v.decidedAt ?? null, decidedBy: v.decidedBy ? { id: v.decidedBy.id, name: v.decidedBy.name } : null,
     decisionReason: v.decisionReason ?? null, imagesDeletedAt: v.imagesDeletedAt ?? null,
+    holdRelease: v.holdRelease ?? null,
 });
 
 export async function deskList(q: Record<string, unknown>, team: string[] | undefined) {
@@ -254,10 +259,18 @@ export async function deskDecide(id: string, input: { decision?: unknown; reason
     await audit({ actor: { type: 'agent', ...agent }, action: `identity.${decision}`, target: { type: 'identity', id }, reason, meta: { purpose: v.purpose, memberId: v.memberId, hints: v.hints }, ip: ctx.ip, userAgent: ctx.userAgent });
 
     const ok = decision === 'approved';
+    const release = ok ? await releaseHoldAfterIdentity(v, { type: 'agent', id: agent.id, name: agent.name, roles: agent.roles }, reason, ctx) : null;
+    const released = release?.result === 'released' || release?.result === 'not_held';
     if (v.ticketId) {
         await addSystemNote(v.ticketId, `Vérification d’identité ${ok ? 'acceptée' : 'refusée'} par ${agent.name} : ${reason}`, true);
+        if (release) {
+            await addSystemNote(v.ticketId, release.result === 'released' ? 'Retenue anti-fraude levée automatiquement (identité vérifiée).'
+                : release.result === 'not_held' ? 'Le membre n’était plus retenu par le moteur de fraude.'
+                    : `Déblocage automatique impossible (${release.code}) : utilisez « Libérer le compte » sur la fiche du membre.`, true);
+        }
         await addSystemNote(v.ticketId, ok
-            ? 'Votre identité a été vérifiée. Un agent poursuit le traitement de votre demande ici.'
+            ? (released ? 'Votre identité a été vérifiée et vos retraits sont débloqués. Vous pouvez refaire votre retrait.'
+                : 'Votre identité a été vérifiée. Un agent poursuit le traitement de votre demande ici.')
             : 'Votre vérification d’identité n’a pas pu être acceptée. Un agent vous explique la suite ici ; vous pourrez envoyer de nouvelles photos nettes si besoin.', false);
     }
     if (!v.memberId && v.ticketId) {
@@ -274,10 +287,54 @@ export async function deskDecide(id: string, input: { decision?: unknown; reason
     }
     await notifyMember({
         userId: v.memberId, tag: `identity-${v._id}`, title: ok ? 'Identité vérifiée' : 'Vérification d’identité refusée',
-        body: ok ? 'Votre identité a été vérifiée par l’équipe SBC.' : 'Votre vérification d’identité n’a pas pu être acceptée. Ouvrez l’espace Aide pour la suite.',
+        body: ok ? (released ? 'Votre identité a été vérifiée : vos retraits sont débloqués.' : 'Votre identité a été vérifiée par l’équipe SBC.') : 'Votre vérification d’identité n’a pas pu être acceptée. Ouvrez l’espace Aide pour la suite.',
         path: v.ticketId ? `/aide/demandes/${v.ticketId}` : '/aide',
     });
     return deskDetail(id, agent, ctx);
+}
+
+export type HoldRelease = { result: 'released' | 'not_held' | 'failed'; at: Date; code?: string | null };
+
+/**
+ * A `fraud_hold` check approved: lift the fraud-engine hold, as « Libérer le compte » does (risk-service
+ * records the release, allowed while the score stays at or under today's; a new reason above it holds
+ * the member again). Never throws: a failure is recorded, audited and sent to the managers, and the
+ * desk's « Libérer le compte » stays available. Also used by scripts/release-approved-identity-holds.
+ */
+export async function releaseHoldAfterIdentity(
+    v: { _id: unknown; memberId: string | null; purpose: string },
+    actor: { type: 'agent' | 'system'; id?: string | null; name?: string | null; roles?: string[] },
+    reason: string, ctx: Ctx = {},
+): Promise<HoldRelease | null> {
+    if (v.purpose !== 'fraud_hold' || !v.memberId) return null;
+    const at = new Date();
+    let out: HoldRelease;
+    if (!riskConnected()) out = { result: 'failed', at, code: 'RISK_NOT_CONNECTED' };
+    else {
+        try {
+            const m = await getRiskMember(v.memberId);
+            if (!m || m.decision !== 'hold') out = { result: 'not_held', at };
+            else {
+                const r = await releaseRiskMember({
+                    userId: v.memberId, reason: `Identité vérifiée : ${reason}`.slice(0, 500),
+                    by: { id: String(actor.id ?? ''), name: String(actor.name ?? '') }, approvalId: `identity:${String(v._id)}`,
+                });
+                out = r.ok ? { result: 'released', at } : { result: 'failed', at, code: r.code ?? 'REFUSED' };
+            }
+        } catch (err: any) {
+            out = { result: 'failed', at, code: err?.code ?? 'RISK_UNAVAILABLE' };
+        }
+    }
+    await IdentityVerification.updateOne({ _id: v._id }, { $set: { holdRelease: out } });
+    await audit({
+        actor, action: out.result === 'released' ? 'risk.released_by_identity' : `risk.identity_release.${out.result}`,
+        result: out.result === 'failed' ? 'error' : 'ok', target: { type: 'member', id: v.memberId }, reason,
+        meta: { identityVerification: String(v._id), code: out.code ?? null }, ip: ctx.ip, userAgent: ctx.userAgent,
+    });
+    if (out.result === 'failed') {
+        notifyManagers({ title: 'Déblocage après identité impossible', message: `Identité vérifiée mais le membre reste retenu (${out.code}) : « Libérer le compte » sur sa fiche.`, priority: 4 });
+    }
+    return out;
 }
 
 /** For an authenticator reset or a release: the latest approved verification of this member, if any. */

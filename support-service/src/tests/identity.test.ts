@@ -18,6 +18,7 @@ type Kyc = { id: string; ref: string; purpose: string; status: string; scores: a
 let worker: Record<string, Kyc>;
 let f: { calls: FetchCall[]; restore: () => void };
 let pushes: any[];
+let risk: 'hold' | 'allow' | 'down';
 
 const signed = (c: FetchCall) => {
     const ts = c.headers['x-kyc-timestamp'];
@@ -44,6 +45,11 @@ function fakeWorker() {
         '/api/users/internal/support-details': (c: FetchCall) => ({ json: { success: true, data: (c.body?.userIds ?? []).map((id: string) => ({ _id: id, name: 'Awa Test', country: 'CM', email: 'awa@e2e.test' })) } }),
         '/api/users/internal/support/related': () => ({ json: { success: true, data: { related: false } } }),
         '/api/notifications': (c: FetchCall) => { pushes.push(c); return { json: { success: true } }; },
+        '/api/risk/internal/members/': (c: FetchCall) => {
+            if (risk === 'down') return { status: 503, json: { success: false } };
+            if (c.method === 'POST' && c.url.endsWith('/release')) { risk = 'allow'; return { json: { success: true, data: { released: true, scoreAtRelease: 80, wasHeld: true } } }; }
+            return { json: { success: true, data: { userId: M1, score: 80, decision: risk, reasons: [] } } };
+        },
     };
 }
 
@@ -51,6 +57,7 @@ beforeEach(async () => {
     await setupDb();
     worker = {};
     pushes = [];
+    risk = 'hold';
     f = mockFetch(fakeWorker());
 });
 afterEach(() => f.restore());
@@ -178,6 +185,60 @@ describe('desk review', () => {
         expect(r.status).toBe(403);
         expect(r.body.code).toBe('CONFLICT_OF_INTEREST');
         expect(f.calls.some((c) => c.url.endsWith('/v1/l3/decide'))).toBe(false);
+    });
+});
+
+describe('fraud_hold approved → the hold is lifted (2026-12-02)', () => {
+    const approve = async () => {
+        await send('fraud_hold');
+        const id = String((await IdentityVerification.findOne().lean())!._id);
+        const a = await makeAgent(['support_agent']);
+        const jar = await login(a);
+        const r = await desk('post', `/identity/${id}/decision`, jar, { 'x-reauth-token': await reauthToken(a, jar) }).send({ decision: 'approved', reason: 'Pièce et selfie concordants' });
+        return { id, a, r };
+    };
+
+    it('releases at once, with the identity check as the approval; the member is told withdrawals are open', async () => {
+        const { id, a, r } = await approve();
+        expect(r.status).toBe(200);
+        expect(r.body.data.holdRelease).toMatchObject({ result: 'released' });
+        const rel = f.calls.find((c) => c.method === 'POST' && c.url.endsWith(`/api/risk/internal/members/${M1}/release`))!;
+        expect(rel.body).toMatchObject({ approvalId: `identity:${id}`, by: { id: a.id } });
+        expect(rel.body.reason).toMatch(/^Identité vérifiée : /);
+        expect(await AuditLog.countDocuments({ action: 'risk.released_by_identity', 'target.id': M1 })).toBe(1);
+        const v = await IdentityVerification.findById(id).lean();
+        const visible = await TicketMessage.find({ ticketId: v!.ticketId, internal: false, 'author.type': 'system' }).lean();
+        expect(visible.some((m) => /retraits sont débloqués/.test(m.body))).toBe(true);
+        expect(pushes.some((c) => c.url.includes('/push/internal/send') && /débloqués/.test(c.body.body))).toBe(true);
+        const latest = await member('get', '/identity-verifications/latest');
+        expect(latest.body.data).toMatchObject({ status: 'approved', holdRelease: 'released' });
+    });
+
+    it('a member no longer held is left alone', async () => {
+        risk = 'allow';
+        const { r } = await approve();
+        expect(r.body.data.holdRelease).toMatchObject({ result: 'not_held' });
+        expect(f.calls.some((c) => c.method === 'POST' && c.url.endsWith('/release'))).toBe(false);
+    });
+
+    it('risk-service down: the identity stays approved, the failure is recorded for « Libérer le compte »', async () => {
+        risk = 'down';
+        const { r } = await approve();
+        expect(r.status).toBe(200);
+        expect(r.body.data).toMatchObject({ status: 'approved', holdRelease: { result: 'failed' } });
+        expect(await AuditLog.countDocuments({ action: 'risk.identity_release.failed', 'target.id': M1 })).toBe(1);
+        const v = await IdentityVerification.findOne().lean();
+        const internal = await TicketMessage.find({ ticketId: v!.ticketId, internal: true }).lean();
+        expect(internal.some((m) => /Libérer le compte/.test(m.body))).toBe(true);
+    });
+
+    it('a refusal or another purpose never touches the hold', async () => {
+        await send('authenticator_reset');
+        const id = String((await IdentityVerification.findOne().lean())!._id);
+        const a = await makeAgent(['support_agent']);
+        const jar = await login(a);
+        await desk('post', `/identity/${id}/decision`, jar, { 'x-reauth-token': await reauthToken(a, jar) }).send({ decision: 'approved', reason: 'Pièce et selfie concordants' });
+        expect(f.calls.some((c) => c.url.includes('/api/risk/'))).toBe(false);
     });
 });
 

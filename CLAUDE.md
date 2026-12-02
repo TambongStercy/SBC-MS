@@ -954,7 +954,8 @@ Design, look-back figures, deploy: `docs/security-plan/phase4-risk.md`. pm2 `ris
   - **Each refusal** files a critical `abnormal_behavior` case (`risk:withdrawal_held:<user>:<day>`)
     in support's Fraude queue.
   - **Release:** support « Risque » → « Libérer le compte » (`risk.decide` + reauth, a second
-    finance manager approves, approval type `risk_release`). risk-service records it in
+    finance manager approves, approval type `risk_release`), or, since 2026-12-02, an accepted
+    « Débloquer mes retraits » identity check (one support agent, see KYC level 3). risk-service records it in
     `riskreleases`; the member is allowed while the score stays ≤ the score at release. A new
     reason above it holds them again. Ending a release keeps the record (`endedAt`). The other
     answer is the freeze.
@@ -1042,8 +1043,14 @@ Design, points, measures, deploy: `docs/security-plan/phase8-kyc.md`.
     (never rotate). They are deleted 30 days after the decision; the decision is kept 12 months.
   - **Hints, never a verdict:** kyc-runner runs OpenCV YuNet + SFace (models in
     `/opt/kyc-<env>/models`): face match, blur/darkness, the same face or image on another account.
-  - **What approving does:** it proves identity only. Release, authenticator reset and contact
-    change keep their own approvals; the reset request cites the accepted check.
+  - **What approving does:** it proves identity. **For `fraud_hold` it also lifts the fraud-engine
+    hold at once** (Sterling, 2026-12-02: verified members were asked to verify again at every
+    withdrawal, since the release was a separate two-person request nobody started). Same risk-service
+    release as « Libérer le compte » (`approvalId: identity:<id>`, held again if the score rises above
+    the release's), recorded on the check (`holdRelease`: released / not_held / failed), audited
+    `risk.released_by_identity`; a failure alerts the managers and leaves « Libérer le compte » to do.
+    Checks approved before: `dist/scripts/release-approved-identity-holds.js` (dry run, `--apply`).
+    Authenticator reset and contact change keep their own approvals; the reset request cites the check.
   - **support-service:** `KYC_WORKER_URL` + `KYC_SHARED_SECRET`.
   - **Member app (part 2):** `/aide/identite` and, without an account, `/signaler-un-probleme/identite/:id`.
     A withdrawal held by the fraud engine answers 403 `RISK_HOLD` (payment-service, member paths

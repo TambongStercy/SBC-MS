@@ -23,6 +23,8 @@ export interface IdentityRow {
   decidedBy: { id: string; name: string } | null;
   decisionReason: string | null;
   imagesDeletedAt: string | null;
+  /** fraud_hold only: what accepting did to the fraud-engine hold (2026-12-02). */
+  holdRelease?: { result: 'released' | 'not_held' | 'failed'; at: string; code?: string | null } | null;
 }
 
 export interface IdentityDetail extends IdentityRow {
