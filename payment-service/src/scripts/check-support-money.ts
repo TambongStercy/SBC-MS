@@ -92,6 +92,7 @@ const main = async () => {
     const { TransactionStatus, TransactionType, Currency } = require('../database/models/transaction.model');
     const PaymentIntentModel = require('../database/models/PaymentIntent').default;
     const { PaymentStatus } = require('../database/interfaces/IPaymentIntent');
+    const ManualRefClaimModel = require('../database/models/manual-ref-claim.model').default;
     await Promise.all([TransactionModel.syncIndexes(), PaymentIntentModel.syncIndexes(), require('../database/models/manual-ref-claim.model').default.syncIndexes()]);
 
     const { userServiceClient } = require('../services/clients/user.service.client');
@@ -445,25 +446,45 @@ const main = async () => {
     delete process.env.MONEYFUSION_PAYIN_TRUST_WEBHOOK_SINCE;
     ok('(15b) MONEYFUSION_PAYIN_TRUST_WEBHOOK_SINCE: new payments take the webhook as the answer, amount checked, marked; older ones and the switch off are untouched');
 
-    // (16) admin create-manual-intent / recover-payment-intent: verified, single-use reference, callback fixed
+    // (16) admin create-manual-intent / recover-payment-intent (2026-12-02): reference optional, an
+    // unconfirmed one activates flagged unverified; a reused one is refused; callback fixed
     payApp.post('/admin/create-manual-intent', paymentController.createManualPaymentIntent);
     payApp.post('/admin/recover-payment-intent', paymentController.recoverExistingPaymentIntent);
     payApp.use((err: any, _req: any, res: any, _next: any) => res.status(err.statusCode || 500).json({ success: false, message: err.message }));
     axiosRoutes.push({ match: /transactions\/public\/single\/status\/FX-ADMIN-OK/, reply: () => ({ data: { status: 'SUCCESSFUL', amount: 5300 } }) });
+    axiosRoutes.push({ match: /transactions\/public\/single\/status\/FX-ADMIN-PENDING/, reply: () => ({ data: { status: 'PENDING', amount: 5300 } }) });
     const u16 = await member({});
     const admin = (body: any) => call('post', '/admin/create-manual-intent', { userId: u16, amount: 5300, provider: 'feexpay', force: true, ...body });
-    assert.strictEqual((await admin({})).status, 400, 'reference required');
+    const noRef = await admin({});
+    assert.strictEqual(noRef.status, 201, 'no reference: activates as before 2026-11-30');
+    assert.strictEqual(noRef.data.data.metadata.providerVerification.reason, 'NO_REFERENCE');
     assert.strictEqual((await admin({ externalReference: 'FX-PAY-USED' })).status, 409, 'reused reference refused');
-    assert.strictEqual((await admin({ externalReference: 'FX-PAY-PENDING' })).status, 422, 'unconfirmed reference refused');
+    const unconfirmed = await admin({ externalReference: 'FX-ADMIN-PENDING' });
+    assert.strictEqual(unconfirmed.status, 201, 'unconfirmed reference: activates, flagged');
+    const pi16u = await PaymentIntentModel.findOne({ gatewayPaymentId: 'FX-ADMIN-PENDING' }).lean();
+    assert.strictEqual(pi16u.status, PaymentStatus.SUCCEEDED);
+    assert.strictEqual(pi16u.metadata.providerVerification.verified, false);
+    assert.strictEqual(pi16u.metadata.providerVerification.reason, 'PROVIDER_NOT_CONFIRMED');
+    assert.ok(await ManualRefClaimModel.findOne({ gateway: 'feexpay', ref: 'FX-ADMIN-PENDING', sessionId: pi16u.sessionId }).lean(), 'unconfirmed reference still claimed');
+    assert.strictEqual((await admin({ externalReference: 'FX-ADMIN-PENDING' })).status, 409, 'an unconfirmed reference also serves once');
     const ok16 = await admin({ externalReference: 'FX-ADMIN-OK', metadata: { subscriptionType: 'CIBLE', callbackPath: 'https://evil.example/steal', originatingService: 'evil' } });
     assert.strictEqual(ok16.status, 201);
     const pi16 = await PaymentIntentModel.findOne({ gatewayPaymentId: 'FX-ADMIN-OK' }).lean();
     assert.ok(pi16.metadata.callbackPath.endsWith('/subscriptions/webhooks/payment-confirmation'), 'metadata cannot redirect the callback');
     assert.strictEqual(pi16.metadata.originatingService, 'user-service');
+    assert.strictEqual(pi16.metadata.providerVerification.verified, true);
     assert.strictEqual((await admin({ externalReference: 'FX-ADMIN-OK' })).status, 409, 'second use refused');
     const pi16b = await PaymentIntentModel.create({ userId: u16, paymentType: 'SUBSCRIPTION', amount: 2070, currency: 'XAF', gateway: 'feexpay', gatewayPaymentId: 'FX-PAY-PENDING', status: PaymentStatus.PENDING_PROVIDER });
-    assert.strictEqual((await call('post', '/admin/recover-payment-intent', { sessionId: pi16b.sessionId })).status, 422, 'recovery needs the provider to confirm');
-    ok('(16) admin create-manual-intent / recover: reference required, verified, single use; metadata cannot override callbackPath');
+    const rec16 = await call('post', '/admin/recover-payment-intent', { sessionId: pi16b.sessionId });
+    assert.strictEqual(rec16.status, 200, 'recovery of an unconfirmed payment goes through');
+    const pi16bAfter = await PaymentIntentModel.findOne({ sessionId: pi16b.sessionId }).lean();
+    assert.strictEqual(pi16bAfter.status, PaymentStatus.SUCCEEDED);
+    assert.strictEqual(pi16bAfter.metadata.providerVerification.verified, false);
+    const pi16c = await PaymentIntentModel.create({ userId: u16, paymentType: 'SUBSCRIPTION', amount: 2070, currency: 'XAF', status: PaymentStatus.PENDING_USER_INPUT });
+    const rec16c = await call('post', '/admin/recover-payment-intent', { sessionId: pi16c.sessionId });
+    assert.strictEqual(rec16c.status, 200, 'recovery without any reference goes through');
+    assert.strictEqual((await call('post', '/admin/recover-payment-intent', { sessionId: (await PaymentIntentModel.create({ userId: u16, paymentType: 'SUBSCRIPTION', amount: 2070, currency: 'XAF', gateway: 'feexpay', status: PaymentStatus.PENDING_USER_INPUT })).sessionId, externalReference: 'FX-ADMIN-OK' })).status, 409, 'recovery with a used reference refused');
+    ok('(16) admin create-manual-intent / recover: reference optional, unconfirmed = activated + flagged + claimed once, reused refused; metadata cannot override callbackPath');
 
     // ─── review fixes ───
     const config2 = require('../config').default;
@@ -640,8 +661,11 @@ const main = async () => {
     assert.strictEqual((await admin29({ amount: 2150, metadata: { subscriptionType: 'VISIBILITE_MAX' } })).status, 400);
     assert.strictEqual((await admin29({ amount: 'abc' })).status, 400, 'non-numeric amount refused');
     assert.strictEqual((await admin29({ amount: -5 })).status, 400);
-    const cible = await admin29({ amount: 2150, metadata: { subscriptionType: 'CIBLE' } });
-    assert.strictEqual(cible.status, 422); assert.strictEqual(cible.data.code, 'AMOUNT_TOO_LOW', 'a CLASSIQUE-priced payment cannot buy CIBLE');
+    const cible = await admin29({ amount: 2150, metadata: { subscriptionType: 'CIBLE' }, autoMarkSucceeded: false });
+    assert.strictEqual(cible.status, 201, 'a CLASSIQUE-priced payment for CIBLE: allowed since 2026-12-02, flagged');
+    assert.strictEqual(cible.data.data.metadata.providerVerification.reason, 'AMOUNT_TOO_LOW');
+    await PaymentIntentModel.deleteOne({ sessionId: cible.data.data.sessionId });
+    await ManualRefClaimModel.deleteOne({ gateway: 'feexpay', ref: 'FX-ADMIN-2150' });
     const classic = await admin29({ amount: '2150', metadata: { subscriptionType: 'classique', product: 'WINNER', planId: 'WINNER', isUpgrade: true } });
     assert.strictEqual(classic.status, 201);
     const pi29 = await PaymentIntentModel.findOne({ gatewayPaymentId: 'FX-ADMIN-2150' }).lean();
@@ -649,7 +673,7 @@ const main = async () => {
     assert.strictEqual(pi29.metadata.isUpgrade, false);
     assert.strictEqual(pi29.metadata.product, undefined, 'product key stripped');
     assert.strictEqual(pi29.amount, 2150);
-    ok('(29) admin manual intent: WINNER/VISIBILITE_MAX refused, NaN/negative amount refused, CIBLE needs the CIBLE price, plan fields come from the priced plan');
+    ok('(29) admin manual intent: WINNER/VISIBILITE_MAX refused, NaN/negative amount refused, CIBLE on a CLASSIQUE price flagged, plan fields come from the priced plan');
 
     // (30) transaction-recovery script settles through withdrawal:<txId>, once
     const { settleRecoveredWithdrawal } = require('./transaction-recovery.script');
