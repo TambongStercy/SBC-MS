@@ -759,6 +759,12 @@ Design and outcomes: `docs/security-plan/phase9-browser-only.md`. **Log-only**: 
       `ROBOT_CHECK_ENFORCE=login,signup` refuses those two actions under `log`, since sign-up no
       longer sends a code (see "Email verified after payment").
     - A member's forged or replayed answer feeds `automation_seen` (`robot`).
+    - **Old app copies (2026-12-02):** an app copy from before the 2026-11-30 release sends neither the
+      answer nor `X-SBC-Client`; phones kept them open for days (~1,200 sign-ins refused on 12-01). A
+      refused `missing` without that header (member actions only) answers `reason: 'APP_OUTDATED'` and
+      « Fermez complètement SBC … puis rouvrez-la » (the home-screen app has no reload button). nginx
+      now sends `Cache-Control: no-cache` on the member app page (`expires -1` in `location /`, prod
+      `sites-available/sniper` and `nginx/preprod-sniper`), so a release reaches phones at their next open.
   - **Apps:** the web app (`utils/robotCheck.ts`) and the desk (`auth/robotCheck.ts`) solve one
     answer while the page opens (about 1.4 s on a very slow phone) and send it. Turnstile is
     gone from support-service, both frontends and the desk CSP.
