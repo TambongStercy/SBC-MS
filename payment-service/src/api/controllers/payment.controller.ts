@@ -1716,6 +1716,61 @@ export class PaymentController {
     };
 
     /**
+     * Admin manual activation: checks the external reference without making the provider's
+     * confirmation a condition (see createManualPaymentIntent). Refuses only a reference already
+     * used and a payment the provider says belongs to another account; anything else (not
+     * confirmed, amount missing or low, provider down) claims the reference alone and lets the
+     * activation go through, flagged `verified: false`.
+     */
+    private async verifyManualReference(input: {
+        provider: string; reference: string; userId: string; plan: string; adminId: string; minAmount: number; requestId: string;
+    }): Promise<
+        | { claimedRefs: string[]; providerVerification: Record<string, any> }
+        | { refusal: { status: number; body: Record<string, any> } }
+    > {
+        const at = new Date().toISOString();
+        if (!input.reference) {
+            return { claimedRefs: [], providerVerification: { verified: false, result: 'not_checked', reason: 'NO_REFERENCE', at } };
+        }
+        const HARD = new Set(['REF_ALREADY_USED', 'PAID_FOR_ANOTHER_ACCOUNT']);
+        let softReason = 'PROVIDER_ERROR';
+        let softData: any;
+        try {
+            const out = await supportFinanceService.verifyExternalPayment({
+                gateway: input.provider, ref: input.reference, userId: input.userId, plan: input.plan,
+                by: `admin:${input.adminId}`, minAmount: input.minAmount, requestId: input.requestId,
+            });
+            return {
+                claimedRefs: out.refs,
+                providerVerification: {
+                    verified: true, result: out.answer.result, providerStatus: out.answer.providerStatus,
+                    amount: out.answer.amount ?? null, currency: out.answer.currency ?? null, at,
+                },
+            };
+        } catch (err: any) {
+            if (err?.code && HARD.has(err.code)) {
+                return { refusal: { status: err.statusCode || 409, body: { code: err.code, message: err.message, data: err.data } } };
+            }
+            softReason = err?.code || 'PROVIDER_ERROR';
+            softData = err?.data;
+            log.warn(`Manual activation: reference ${input.reference} (${input.provider}) not confirmed (${softReason}); activating unverified`, { userId: input.userId, adminId: input.adminId });
+        }
+        // verifyExternalPayment released its claims: claim the reference alone, so it activates once.
+        try {
+            await supportFinanceService.claimExternalRef(input.provider, input.reference, `admin:${input.adminId}`, { userId: input.userId });
+        } catch (claimError: any) {
+            return { refusal: { status: claimError.statusCode || 409, body: { code: claimError.code || 'REF_ALREADY_USED', message: claimError.message, data: claimError.data } } };
+        }
+        return {
+            claimedRefs: [input.reference],
+            providerVerification: {
+                verified: false, result: softData?.result ?? 'unverified', reason: softReason,
+                providerStatus: softData?.providerStatus ?? null, amount: softData?.amount ?? null, at,
+            },
+        };
+    }
+
+    /**
      * [ADMIN] Manually create a payment intent for recovery purposes
      * @route POST /api/admin/payments/create-manual-intent
      * @access Admin
@@ -1823,30 +1878,25 @@ export class PaymentController {
             }
             // ─── End duplicate-recovery guard ──────────────────────────────────
 
-            // The external reference must be a payment the provider confirms, used once
-            // (support phase 2: the same reference had been reused for several activations).
+            // The admin activates as before the 2026-11-30 release (Sterling, 2026-12-02): the
+            // reference is optional and need not be confirmed by the provider (MoneyFusion and
+            // cash or agent payments often cannot be). What stays refused: a reference already used
+            // for another activation, and a payment the provider says was made for another account.
+            // A reference that cannot be confirmed is still claimed, so it never activates twice.
+            // The route needs the admin's own authenticator code (requireAdminStepUp), and the intent
+            // records whether the provider confirmed it (metadata.providerVerification).
             const reference = typeof externalReference === 'string' ? externalReference.trim() : '';
-            if (!reference) {
-                res.status(400).json({ success: false, code: 'REFERENCE_REQUIRED', message: 'Référence externe du paiement requise (vérifiée auprès du prestataire).' });
-                return;
-            }
             const adminId = (req as any).user?.userId || (req as any).user?.id || 'admin';
             const planKey = requestedPlan;
-            let verified: any;
-            let claimedRefs: string[] = [];
-            try {
-                // Confirmed at the provider, every provider id unused and claimed, not
-                // paid for another account, amount >= pack price and >= `amount`.
-                const out = await supportFinanceService.verifyExternalPayment({
-                    gateway: provider, ref: reference, userId: String(userId), plan: planKey, by: `admin:${adminId}`,
-                    minAmount: amountValue, requestId: String(req.header('x-request-id') || 'admin'),
-                });
-                verified = out.answer;
-                claimedRefs = out.refs;
-            } catch (refusal: any) {
-                res.status(refusal.statusCode || 409).json({ success: false, code: refusal.code, message: refusal.message, data: refusal.data });
+            const verification = await this.verifyManualReference({
+                provider, reference, userId: String(userId), plan: planKey, adminId, minAmount: amountValue,
+                requestId: String(req.header('x-request-id') || 'admin'),
+            });
+            if ('refusal' in verification) {
+                res.status(verification.refusal.status).json({ success: false, ...verification.refusal.body });
                 return;
             }
+            const { claimedRefs, providerVerification } = verification;
 
             // Fetch user information from user service including subscription info
             let userInfo = null;
@@ -1929,16 +1979,17 @@ export class PaymentController {
                     isManualAdmin: true,
                     adminNote: adminNote || 'Récupération manuelle par admin',
                     createdBy: 'admin',
-                    externalReference: reference,
-                    providerVerification: { result: verified.result, providerStatus: verified.providerStatus, amount: verified.amount ?? null, at: new Date() },
+                    ...(reference ? { externalReference: reference } : {}),
+                    providerVerification,
+                    adminId: String(adminId),
                 }
             }, { reuseAndLimit: false });
-            await supportFinanceService.bindExternalRefs(provider, claimedRefs, paymentIntent.sessionId);
+            if (claimedRefs.length) await supportFinanceService.bindExternalRefs(provider, claimedRefs, paymentIntent.sessionId);
 
             let finalIntent = paymentIntent;
 
-            if (!autoMarkSucceeded) {
-                // Bind the verified reference now, so it cannot serve another intent.
+            if (!autoMarkSucceeded && reference) {
+                // Bind the reference now, so it cannot serve another intent.
                 finalIntent = (await paymentIntentRepository.updateBySessionId(paymentIntent.sessionId, {
                     gateway: provider, gatewayPaymentId: reference,
                 } as any)) || paymentIntent;
@@ -1959,7 +2010,7 @@ export class PaymentController {
                     paidCurrency: finalCurrency
                 };
 
-                updateData.gatewayPaymentId = reference;
+                if (reference) updateData.gatewayPaymentId = reference;
 
                 // Use the payment intent repository to update the status directly
                 finalIntent = await paymentIntentRepository.updateBySessionId(
@@ -2008,8 +2059,8 @@ export class PaymentController {
                     isManualAdmin: true,
                     webhookTriggered: autoMarkSucceeded && triggerWebhook,
                     subscriptionProcessing: {
-                        subscriptionType: metadata.subscriptionType,
-                        subscriptionPlan: metadata.subscriptionPlan,
+                        subscriptionType: metadata?.subscriptionType ?? requestedPlan,
+                        subscriptionPlan: metadata?.subscriptionPlan,
                         webhookConfigured: !!(finalIntent.metadata?.originatingService && finalIntent.metadata?.callbackPath)
                     }
                 }
@@ -2178,17 +2229,15 @@ export class PaymentController {
 
             log.info(`Intention de paiement trouvée: ${existingIntent.sessionId}, statut actuel: ${existingIntent.status}`);
 
-            // The provider must confirm the payment behind this intent (support phase 2).
-            // An intent without a provider reference can only be recovered with one
-            // (externalReference), which is then checked and claimed like a manual activation.
+            // As before the 2026-11-30 release (Sterling, 2026-12-02), the admin may recover an intent
+            // the provider does not confirm, or one without a provider reference. Still refused: a
+            // reference already used elsewhere, and a payment the provider says belongs to another
+            // payment or account. The route needs the admin's own code (requireAdminStepUp) and the
+            // result of the provider check is recorded (metadata.providerVerification).
             const bodyRef = typeof req.body.externalReference === 'string' ? req.body.externalReference.trim() : '';
             const reference = existingIntent.gatewayPaymentId || bodyRef;
-            if (!reference) {
-                res.status(400).json({ success: false, code: 'REFERENCE_REQUIRED', message: 'Cette intention n\'a pas de référence prestataire : fournissez externalReference.' });
-                return;
-            }
             const adminId = (req as any).user?.userId || (req as any).user?.id || 'admin';
-            const claimsNewRef = !existingIntent.gatewayPaymentId;
+            const claimsNewRef = !!reference && !existingIntent.gatewayPaymentId;
             if (claimsNewRef) {
                 try {
                     await supportFinanceService.claimExternalRef(existingIntent.gateway, reference, `admin:${adminId}`, { userId: String(existingIntent.userId) });
@@ -2197,33 +2246,40 @@ export class PaymentController {
                     return;
                 }
             }
-            const verified = await verifyPayinAtProvider(existingIntent.gateway, reference, { countryCode: existingIntent.countryCode });
-            const vd: any = verified.details || {};
-            const providerAmount = Number(verified.amount);
-            const wrongOwner = (vd.ourSessionId && String(vd.ourSessionId) !== sessionId)
-                || (vd.ownerUserId && String(vd.ownerUserId) !== String(existingIntent.userId));
-            const tooLow = verified.result === 'confirmed' && (!(providerAmount > 0) || providerAmount < Number(existingIntent.metadata?.mfPayinAmount ?? existingIntent.amount ?? 0) - 0.01);
-            if (verified.result === 'confirmed' && (wrongOwner || tooLow)) {
-                if (claimsNewRef) await supportFinanceService.releaseExternalRef(existingIntent.gateway, reference);
-                res.status(422).json({
-                    success: false, code: wrongOwner ? 'PAID_FOR_ANOTHER_ACCOUNT' : 'AMOUNT_TOO_LOW',
-                    message: wrongOwner ? 'Ce paiement appartient à un autre paiement ou un autre compte.' : `Montant confirmé (${verified.amount ?? 'inconnu'}) inférieur au montant attendu (${existingIntent.amount}).`,
-                });
-                return;
+            const checkedAt = new Date().toISOString();
+            let providerVerification: Record<string, any> = { verified: false, result: 'not_checked', reason: 'NO_REFERENCE', at: checkedAt };
+            if (reference) {
+                try {
+                    const verified = await verifyPayinAtProvider(existingIntent.gateway, reference, { countryCode: existingIntent.countryCode });
+                    const vd: any = verified.details || {};
+                    const providerAmount = Number(verified.amount);
+                    const wrongOwner = (vd.ourSessionId && String(vd.ourSessionId) !== sessionId)
+                        || (vd.ownerUserId && String(vd.ownerUserId) !== String(existingIntent.userId));
+                    if (verified.result === 'confirmed' && wrongOwner) {
+                        if (claimsNewRef) await supportFinanceService.releaseExternalRef(existingIntent.gateway, reference);
+                        res.status(422).json({ success: false, code: 'PAID_FOR_ANOTHER_ACCOUNT', message: 'Ce paiement appartient à un autre paiement ou un autre compte.' });
+                        return;
+                    }
+                    const expected = Number(existingIntent.metadata?.mfPayinAmount ?? existingIntent.amount ?? 0);
+                    const tooLow = verified.result === 'confirmed' && (!(providerAmount > 0) || providerAmount < expected - 0.01);
+                    providerVerification = {
+                        verified: verified.result === 'confirmed' && !tooLow,
+                        result: verified.result, providerStatus: verified.providerStatus, amount: verified.amount ?? null,
+                        ...(verified.result !== 'confirmed' ? { reason: 'PROVIDER_NOT_CONFIRMED' } : tooLow ? { reason: 'AMOUNT_TOO_LOW' } : {}),
+                        at: checkedAt,
+                    };
+                } catch (verifyError: any) {
+                    providerVerification = { verified: false, result: 'unverified', reason: 'PROVIDER_ERROR', at: checkedAt };
+                    log.warn(`Recovery ${sessionId}: provider check failed (${verifyError?.message}); recovering unverified`);
+                }
             }
-            if (verified.result !== 'confirmed') {
-                if (claimsNewRef) await supportFinanceService.releaseExternalRef(existingIntent.gateway, reference);
-                res.status(422).json({
-                    success: false, code: 'PROVIDER_NOT_CONFIRMED',
-                    message: `Le prestataire ne confirme pas ce paiement (${verified.result}, ${verified.providerStatus}).`,
-                    data: { result: verified.result, providerStatus: verified.providerStatus, amount: verified.amount ?? null },
-                });
-                return;
+            if (!providerVerification.verified) {
+                log.warn(`Recovery ${sessionId} by admin ${adminId} without provider confirmation (${providerVerification.reason})`);
             }
 
             // One conditional write: two recoveries (or a recovery racing the real webhook) complete it once.
             const updatedIntent = await paymentIntentRepository.addWebhookEvent(sessionId, PaymentStatus.SUCCEEDED, {
-                manualRecovery: true, by: adminId, verified: { providerStatus: verified.providerStatus, amount: verified.amount ?? null },
+                manualRecovery: true, by: adminId, providerVerification,
             });
             if (!updatedIntent) {
                 res.status(409).json({ success: false, code: 'STATE_CHANGED', message: 'Cette intention a déjà été finalisée entre-temps.' });
@@ -2238,6 +2294,7 @@ export class PaymentController {
                 'metadata.recoveryDate': new Date().toISOString(),
                 'metadata.recoveryNote': adminNote || `Récupération admin de l'intention ${sessionId}`,
                 'metadata.originalStatus': existingIntent.status,
+                'metadata.providerVerification': providerVerification,
             } });
             if (claimsNewRef) await ManualRefClaimModel.updateOne({ gateway: String(existingIntent.gateway).toLowerCase(), ref: reference }, { $set: { sessionId } });
 
