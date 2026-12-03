@@ -1,5 +1,5 @@
 import { Request, Response } from 'express';
-import { ContactService } from '../../services/contact.service';
+import { ContactService, ContactAccessError } from '../../services/contact.service';
 import { ContactSearchFilters } from '../../types/contact.types';
 import { UserSex } from '../../database/models/user.model';
 import { AuthenticatedRequest } from '../middleware/auth.middleware';
@@ -145,8 +145,9 @@ export class ContactController {
 
             res.status(200).json(result);
         } catch (error: any) {
-            console.error('Error in searchContacts controller:', error);
-            res.status(error.name === 'ValidationError' ? 400 : 500).json({
+            if (!(error instanceof ContactAccessError)) console.error('Error in searchContacts controller:', error);
+            res.status(error instanceof ContactAccessError ? 403 : error.name === 'ValidationError' ? 400 : 500).json({
+                ...(error instanceof ContactAccessError ? { code: error.code } : {}),
                 error: error.message || 'An error occurred while searching contacts'
             });
         }
@@ -189,7 +190,8 @@ export class ContactController {
             res.status(200).send(vcfResult.buffer);
         } catch (error: any) {
             log.error('Error in exportContacts controller:', error);
-            res.status(error.name === 'ValidationError' ? 400 : 500).json({
+            res.status(error instanceof ContactAccessError ? 403 : error.name === 'ValidationError' ? 400 : 500).json({
+                ...(error instanceof ContactAccessError ? { code: error.code } : {}),
                 error: error.message || 'An error occurred while exporting contacts'
             });
         }

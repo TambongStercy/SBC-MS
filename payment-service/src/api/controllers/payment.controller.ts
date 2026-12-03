@@ -79,7 +79,7 @@ export class PaymentController {
                     return res.render('payment', {
                         sessionId, amount: Number(archived.amount) || 0, currency: archived.currency || 'XAF',
                         paymentStatus: PaymentStatus.EXPIRED, assetBasePath: '/api/payments/static', gateway: '', gatewayPaymentId: '',
-                        isCryptoPayment: false, cryptoBetaEnabled: false, operatorChoices: {},
+                        isCryptoPayment: false, cryptoBetaEnabled: false, cryptoOnly: false, operatorChoices: {},
                         phoneNumber: undefined, countryCode: undefined, operator: undefined, errorMessage: undefined, cryptoAddress: undefined, payAmount: undefined, payCurrency: undefined, paymentType: undefined, subscriptionType: undefined, subscriptionPlan: undefined, paidAmount: undefined, paidCurrency: undefined, cryptoQrCodeBase64: undefined, cryptoUsdAmount: undefined, 
                         supportUrl: supportRequestUrl(sessionId),
                         failureText: { reason: 'Ce paiement a expiré : il n’a pas été utilisé pendant plus de 7 jours.', nextStep: 'Relancez le paiement depuis l’application SBC.' },
@@ -207,6 +207,9 @@ export class PaymentController {
                 cryptoUsdAmount: cryptoUsdAmount,
                 // NEW: Add crypto beta enabled flag
                 cryptoBetaEnabled: true, // Enable crypto payments
+                // Opened from the app's « Crypto (USD) » tab: NOWPayments only, so the page offers
+                // only the cryptocurrency choice (Mobile Money here sent XAF to NOWPayments).
+                cryptoOnly: !!paymentIntent && paymentIntent.metadata?.paymentMethod === 'crypto',
                 // Countries where the operator decides the provider (BF: Orange →
                 // CinetPay, Moov → MoneyFusion). Empty until it applies.
                 operatorChoices: paymentService.payinOperatorChoices(),

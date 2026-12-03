@@ -1080,6 +1080,8 @@ if (typeof cryptoUsdAmount !== 'undefined' && cryptoUsdAmount) {
                                         </label>
 
                                         <div class="method-grid">
+                                            <% const onlyCrypto = (typeof cryptoOnly !== 'undefined' && cryptoOnly && cryptoBetaEnabled); %>
+                                            <% if (!onlyCrypto) { %>
                                             <label class="method-card mobile-money selected" data-method="mobile_money">
                                                 <input type="radio" name="paymentMethod" value="mobile_money" checked
                                                     class="hidden">
@@ -1101,12 +1103,13 @@ if (typeof cryptoUsdAmount !== 'undefined' && cryptoUsdAmount) {
                                                     </svg>
                                                 </div>
                                             </label>
+                                            <% } %>
 
                                             <!-- Crypto Payment Method -->
                                             <% if (cryptoBetaEnabled) { %>
-                                                <label class="method-card crypto" data-method="cryptocurrency">
+                                                <label class="method-card crypto<%= onlyCrypto ? ' selected' : '' %>" data-method="cryptocurrency">
                                                     <input type="radio" name="paymentMethod" value="cryptocurrency"
-                                                        class="hidden">
+                                                        class="hidden"<%= onlyCrypto ? ' checked' : '' %>>
                                                     <div class="method-icon">
                                                         <div class="stacked-icons">
                                                             <div class="stacked-icon btc"></div>

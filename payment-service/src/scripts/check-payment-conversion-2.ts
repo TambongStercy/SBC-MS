@@ -109,6 +109,16 @@ const main = async () => {
     const final: any = await PI.findOne({ sessionId: r1.sessionId }).lean();
     check('the retry\'s own failure is recorded (low balance), history kept', final.failure?.code === 'insufficient_balance' && final.failureHistory?.length === 1, JSON.stringify(final.failure));
 
+    // --- a crypto payment sent with the member's own currency (2026-12-03) ---
+    // Opened from the « Crypto (USD) » tab, Mobile Money picked on the page: NOWPayments was asked
+    // to be paid in XAF and refused (500). Now refused before any provider, with what to do.
+    const c1 = await paymentService.createPaymentIntent({ ...base, amount: 104, metadata: { ...base.metadata, paymentMethod: 'crypto' } } as any, { reuseAndLimit: false });
+    const cryptoRefusal: any = await paymentService.submitPaymentDetails(c1.sessionId, { countryCode: 'CM', paymentCurrency: 'XAF' } as any).then(() => null, (e: any) => e);
+    const cAfter: any = await PI.findOne({ sessionId: c1.sessionId }).lean();
+    check('crypto payment submitted in XAF → 400 with what to do, no provider call', cryptoRefusal?.statusCode === 400 && /cryptomonnaie/.test(cryptoRefusal.message) && cAfter.status === PaymentStatus.PENDING_USER_INPUT && !cAfter.gatewayPaymentId, `${cryptoRefusal?.statusCode} ${cAfter.status} ${cAfter.gateway}`);
+    const cNoCur: any = await paymentService.submitPaymentDetails(c1.sessionId, {} as any).then(() => null, (e: any) => e);
+    check('crypto payment submitted with no currency → the same 400', cNoCur?.statusCode === 400);
+
     // --- alerts ---
     await PI.deleteMany({});
     const now = new Date();
@@ -180,6 +190,11 @@ const main = async () => {
     const common = { sessionId: 'S-1', amount: 2070, currency: 'XAF', assetBasePath: '/api/payments/static', gateway: '', gatewayPaymentId: '', isCryptoPayment: false, cryptoBetaEnabled: false, operatorChoices: {}, phoneNumber: undefined, countryCode: undefined, operator: undefined, errorMessage: undefined, cryptoAddress: undefined, payAmount: undefined, payCurrency: undefined, paymentType: undefined, subscriptionType: undefined, subscriptionPlan: undefined, paidAmount: undefined, paidCurrency: undefined, cryptoQrCodeBase64: undefined, cryptoUsdAmount: undefined, };
     const failedHtml: string = await (ejs as any).renderFile(view, { ...common, paymentStatus: 'FAILED', failureText: memberFailureText({ group: 'member', code: 'insufficient_balance' }) });
     check('failed payment page shows the reason and the next step', failedHtml.includes('solde de votre compte Mobile Money') && failedHtml.includes('Rechargez votre compte') && failedHtml.includes('Référence : S-1'));
+    const open = { ...common, cryptoBetaEnabled: true, paymentStatus: 'PENDING_USER_INPUT' };
+    const cryptoPage: string = await (ejs as any).renderFile(view, { ...open, cryptoOnly: true });
+    const normalPage: string = await (ejs as any).renderFile(view, { ...open, cryptoOnly: false });
+    check('a crypto payment page offers only the cryptocurrency choice, selected', !/value="mobile_money"/.test(cryptoPage) && /value="cryptocurrency"\s+class="hidden" checked/.test(cryptoPage));
+    check('a normal payment page still opens on Mobile Money', /value="mobile_money" checked/.test(normalPage) && /value="cryptocurrency"\s+class="hidden">/.test(normalPage));
     const archivedHtml: string = await (ejs as any).renderFile(view, { ...common, paymentStatus: 'EXPIRED', failureText: { reason: 'Ce paiement a expiré : il n’a pas été utilisé pendant plus de 7 jours.', nextStep: 'Relancez le paiement depuis l’application SBC.' } });
     const { supportRequestUrl } = await import('../utils/support-link');
     process.env.SUPPORT_HELP_URL = '';

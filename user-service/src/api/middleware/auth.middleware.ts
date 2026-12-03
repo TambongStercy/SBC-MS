@@ -39,6 +39,11 @@ export const authenticate = async (req: AuthenticatedRequest, res: Response, nex
 
     try {
         const decoded = verifyToken(token);
+        // Tokens signed before 2026-12-03 for accounts stored without a role carry none: they are
+        // members (the schema default), so read them as such rather than refusing every call.
+        if (typeof decoded === 'object' && decoded !== null && (decoded as any).role === undefined) {
+            (decoded as any).role = UserRole.USER;
+        }
 
         // Type guard to check if the decoded object has the required properties
         // Check for userId and role
