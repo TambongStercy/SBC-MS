@@ -2,6 +2,9 @@ import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import config from '../config';
 import { DependencyError } from '../utils/errors';
+import logger from '../utils/logger';
+
+const log = logger.getLogger('Storage');
 
 /**
  * Private attachment storage on Cloudflare R2 (same env names as
@@ -28,7 +31,10 @@ class R2Driver implements StorageDriver {
     async put(key: string, body: Buffer, contentType: string) {
         try {
             await this.client.send(new PutObjectCommand({ Bucket: config.r2.privateBucket, Key: key, Body: body, ContentType: contentType, CacheControl: 'private, max-age=3600' }));
-        } catch {
+        } catch (err: any) {
+            // The member only sees « Stockage indisponible »; say why here (2026-12-03: every prod
+            // upload failed for days with R2's AccessDenied on the bucket, and nothing showed it).
+            log.error('attachment upload refused by storage', { bucket: config.r2.privateBucket, name: err?.name, status: err?.$metadata?.httpStatusCode, message: String(err?.message ?? '').slice(0, 200) });
             throw new DependencyError('storage');
         }
     }

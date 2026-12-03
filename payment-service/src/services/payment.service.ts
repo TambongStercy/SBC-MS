@@ -3440,6 +3440,16 @@ class PaymentService {
             throw new Error(`Invalid payment amount: ${paymentIntent.amount}. Amount must be greater than 0.`);
         }
 
+        // A payment opened from the app's « Crypto (USD) » tab goes to NOWPayments whatever the page
+        // sends (selectGateway, paymentMethod 'crypto'). Submitted with the member's own currency
+        // (Mobile Money picked on the page), NOWPayments was asked to be paid in XAF/XOF and refused
+        // ("Currency XAF was not found": 44 of 475 submits on 2026-12-02, each a 500). Refuse before
+        // the provider, with what to do; nothing is created and the payment stays open.
+        if (paymentIntent.metadata?.paymentMethod === 'crypto' && !this.isCryptoCurrency(String(details.paymentCurrency || ''))) {
+            log.warn(`Submit refused for PaymentIntent ${sessionId}: crypto payment sent with ${details.paymentCurrency || 'no currency'}.`);
+            throw new AppError('Ce paiement est en cryptomonnaie : choisissez une cryptomonnaie (BTC, USDT…). Pour payer par Mobile Money, revenez à l’abonnement et choisissez « Mobile Money (FCFA) ».', 400);
+        }
+
         // 🚀 CRYPTO PAYMENT AMOUNT CONVERSION
         // Set exact USD amounts for crypto payments based on subscription type
         const isCryptoPayment = details.paymentCurrency && ['BTC', 'LTC', 'XRP', 'TRX', 'USDTSOL', 'USDTBSC', 'BNBBSC'].includes(details.paymentCurrency);

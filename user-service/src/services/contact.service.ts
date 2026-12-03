@@ -7,6 +7,18 @@ import { buildAvatarUrl } from '../utils/avatar.utils';
 import { SubscriptionService } from './subscription.service';
 import { UserService } from './user.service';
 
+/**
+ * A member refused by their plan (no CLASSIQUE, or advanced filters without CIBLE). Answered 403:
+ * it used to be a 500, so SBC Network's refusals counted as server errors (13% of sso/search).
+ */
+export class ContactAccessError extends Error {
+    readonly status = 403;
+    constructor(message: string, readonly code: 'SUBSCRIPTION_REQUIRED' | 'CONTACT_PLAN_REQUIRED') {
+        super(message);
+        this.name = 'ContactAccessError';
+    }
+}
+
 export class ContactService {
     private userRepository: UserRepository;
     private subscriptionService: SubscriptionService;
@@ -48,7 +60,7 @@ export class ContactService {
         const hasBasicAccess = await this.hasSubscriptionAccess(userId, SubscriptionType.CLASSIQUE);
 
         if (!hasBasicAccess) {
-            throw new Error('You need an active subscription to access contacts');
+            throw new ContactAccessError('You need an active subscription to access contacts', 'SUBSCRIPTION_REQUIRED');
         }
 
         // Check if advanced filters are being used
@@ -68,7 +80,7 @@ export class ContactService {
             const hasContactPlan = await this.hasSubscriptionAccess(userId, SubscriptionType.CIBLE);
 
             if (!hasContactPlan) {
-                throw new Error('Advanced filtering requires a contact plan subscription');
+                throw new ContactAccessError('Advanced filtering requires a contact plan subscription', 'CONTACT_PLAN_REQUIRED');
             }
         }
     }
