@@ -76,6 +76,10 @@ export const authenticate = (
         const decoded = jwt.verify(token, config.jwt.secret);
 
         // Check if decoded payload has expected structure
+        // Tokens signed before 2026-12-03 for accounts stored without a role carry none: members.
+        if (decoded && typeof decoded === 'object' && (decoded as any).role === undefined) {
+            (decoded as any).role = 'user';
+        }
         if (!isJwtPayload(decoded)) {
             return res.status(401).json({
                 success: false,

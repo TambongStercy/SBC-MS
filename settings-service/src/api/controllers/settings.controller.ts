@@ -194,9 +194,18 @@ const failFile = (res: Response, status: number, message: string) => {
     res.removeHeader('Cache-Control');
     res.removeHeader('Content-Range');
     res.removeHeader('Content-Length');
-    res.setHeader('Cache-Control', 'no-store');
+    // A missing object stays missing (keys are unique ids): let the browser and Cloudflare keep the
+    // 404 for 5 min instead of asking R2 again on every render (one deleted avatar on the
+    // classement page answered ~280 errors a day). Every other failure is transient: never cached.
+    res.setHeader('Cache-Control', status === 404 ? 'public, max-age=300' : 'no-store');
     res.status(status).json({ success: false, message });
 };
+
+/** R2 (S3 API) says the key does not exist: `NoSuchKey`/`NotFound`, HTTP 404. */
+const isMissingObject = (error: any): boolean =>
+    error?.message === 'File not found' ||
+    error?.name === 'NoSuchKey' || error?.Code === 'NoSuchKey' || error?.name === 'NotFound' ||
+    error?.$metadata?.httpStatusCode === 404;
 
 // Universal file proxy - handles both Google Drive and Cloud Storage files
 export const getFileFromStorage = async (req: Request, res: Response, next: NextFunction) => {
@@ -337,7 +346,8 @@ export const getFileFromStorage = async (req: Request, res: Response, next: Next
             const stream = cloudStorageService.streamFile(directUrl, { start, end });
             stream.on('error', (err: Error) => {
                 log.error(`Error streaming ${fileId} from Cloud Storage:`, err);
-                failFile(res, 404, 'File not found');
+                if (isMissingObject(err)) failFile(res, 404, 'File not found');
+                else failFile(res, 502, 'Failed to retrieve file from storage');
             });
 
             return stream.pipe(res);
@@ -371,6 +381,10 @@ export const getFileFromStorage = async (req: Request, res: Response, next: Next
         });
 
     } catch (error: any) {
+        if (isMissingObject(error)) {
+            log.warn(`File not found in storage: ${fileId}`);
+            return failFile(res, 404, 'File not found');
+        }
         log.error(`Error in getFileFromStorage for file ID ${fileId}:`, error);
         if (res.headersSent) return;
         // Storage being unreachable is a transient condition — a delinquent

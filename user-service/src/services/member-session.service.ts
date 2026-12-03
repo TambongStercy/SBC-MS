@@ -77,9 +77,18 @@ export function readCookies(req: Request): Record<string, string> {
 
 type SessionUser = { _id: unknown; email?: string | null; role?: unknown };
 
+/**
+ * 11,912 older accounts (prod, 2026-12-03) have no `role` stored. These reads are `.lean()`, which skips
+ * the schema default, so their cookie token was signed without a role and every authenticated call
+ * answered 401 « Invalid token payload structure » (the consent window could never be saved).
+ */
+export function sessionRole(role: unknown): string {
+    return typeof role === 'string' && role ? role : 'user';
+}
+
 function signAccess(user: SessionUser, sid: string): string {
     return jwt.sign(
-        { userId: String(user._id), id: String(user._id), email: user.email, role: user.role, sid, typ: 'cookie', jti: randomBytes(9).toString('base64url') },
+        { userId: String(user._id), id: String(user._id), email: user.email, role: sessionRole(user.role), sid, typ: 'cookie', jti: randomBytes(9).toString('base64url') },
         config.jwt.secret,
         { expiresIn: accessTtlSeconds() } as SignOptions,
     );
