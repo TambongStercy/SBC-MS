@@ -9,6 +9,15 @@ export interface Withdrawal { transactionId: string; amount: number; currency: s
 export interface RecheckResult {
     result: 'confirmed' | 'pending' | 'not_found' | 'failed' | 'provider_unavailable';
     provider: string; providerStatus?: string; providerRef?: string; amount?: number; currency?: string; checkedAt: string; requestId?: string;
+    /** Our payment's status after the recheck. */
+    internalStatus?: string;
+    applied?: boolean;
+    /** Paid payment accepted by the service that sells the pack (undefined: cannot tell). */
+    credited?: boolean;
+    /** A FAILED payment the operator confirms was completed by this recheck. */
+    recovered?: boolean;
+    /** The paid callback was sent again by this recheck. */
+    callbackResent?: boolean;
 }
 
 const BASE = '/api/internal/support';

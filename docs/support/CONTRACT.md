@@ -131,6 +131,18 @@ Implementation notes (feature/support-money):
   (`rejected_by_admin`) and `EXPIRED` (approval window passed; reservation released).
   `CANCEL_REQUESTED` is never produced (no flow cancels after approval).
 - `RecheckResult` also carries `internalStatus` (our status after the recheck) and `applied`.
+  Payins also carry `credited` (the creating service accepted the paid callback; absent when it
+  cannot be told), `recovered` and `callbackResent`. Since 2026-12-09 a payin recheck also acts when
+  the operator confirms a payment that is already final on our side:
+  - **FAILED:** reopened in one conditional write (FAILED → PENDING_PROVIDER, failure moved to
+    `failureHistory`, `metadata.recoveredFromFailed`), then the provider's real handler is replayed,
+    so its own checks (MoneyFusion amount + session) decide. Not completed → FAILED and the failure
+    come back (`recoveredFromFailed.outcome: not_applied`).
+  - **SUCCEEDED but never credited** (no `metadata.creditedAt`, `originatingService` user-service,
+    created since `PAYIN_CALLBACK_RESEND_SINCE`, default 2026-12-01T00:00Z, `off` disables): the paid
+    callback is sent again (`resendPaidCallback`); user-service applies a payment once per session id.
+    Older payments are never resent: before the 2026-11-30 release neither the stamp nor
+    `subscriptionactivations` existed.
 - `regularize` and `activation/manual` require `x-support-actor`; `regularize` requires 1–20
   `evidence` strings and accepts only `processing`/`pending` withdrawals. `activation/manual`
   accepts `plan` = `CLASSIQUE` | `CIBLE` | `UPGRADE` and an optional `countryCode` (CinetPay);
@@ -326,7 +338,7 @@ English keys `new`, `open`, `waiting_member`, `waiting_internal`, `resolved`, `c
 | `POST /me/client-errors` `{ errors: [{ method, path, status, code?, message?, replay? }] }` | failed API calls the app hit (status 0 or ≥ 400), ≤ 20 per batch, 500/day per member → 202 `{ recorded }`. Grouped per type (`METHOD /api/route/:id STATUS [CODE]`, ids generalised), counted per Douala day with the members touched (kept 400 days); messages stripped of emails and digit runs. A type marked « corrigé » that happens again is reopened as a regression. |
 | `POST /me/attachments` (multipart, `file`) | images/PDF ≤ 10 MB → `{ id }` |
 | `GET /me/activation/status` | `{ activated, subscription: { type, status, startDate, endDate } \| null, payins: [...] }` |
-| `POST /me/activation/check` `{ sessionId?, reference?, moneyDebited? }` | `{ result, message, statusLabel, ticketId, ticketNumber?, canReportDebit? }`; `not_found`/`provider_unavailable` ⇒ activation case + ticket (`ticketId` set). A payment never sent to an operator (no `gatewayRef`, and `PENDING_USER_INPUT` or gateway `none`) answers `not_finished` without asking the operator and without a case (`canReportDebit: true`); sent again with `moneyDebited: true`, it opens the case + ticket |
+| `POST /me/activation/check` `{ sessionId?, reference?, moneyDebited? }` | `{ result, message, statusLabel, ticketId, ticketNumber?, canReportDebit? }`; `not_found`/`provider_unavailable` ⇒ activation case + ticket (`ticketId` set). A payment never sent to an operator (no `gatewayRef`, and `PENDING_USER_INPUT` or gateway `none`) answers `not_finished` without asking the operator and without a case (`canReportDebit: true`); sent again with `moneyDebited: true`, it opens the case + ticket. `confirmed` with `needsAgent: true` (+ case + ticket): the operator confirms but the pack did not follow (still FAILED on our side, callback refused, or an older payment and no active pack) |
 | `GET /me/withdrawals` / `GET /me/withdrawals/:id` | `{ id, amount, currency, method, businessStatus, statusLabel, explanation, createdAt, updatedAt }` (short French label + one French sentence) |
 | `GET /me/guides` | guided-paths tree: nodes `{ id, label, text?, action?, category?, articles?, children? }` (editable from the desk) |
 
