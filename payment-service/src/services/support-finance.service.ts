@@ -12,6 +12,7 @@ import { verifyPayinAtProvider, verifyPayoutAtProvider, ProviderAnswer } from '.
 import { completeWithdrawal, endWithdrawal, COMPLETABLE_STATUSES } from './withdrawal-lifecycle';
 import { transactionStatusChecker } from '../jobs/transaction-status-checker.job';
 import { AppError } from '../utils/errors';
+import * as sandbox from './sandbox.service';
 
 const log = logger.getLogger('SupportFinance');
 const HOUR = 3600 * 1000;
@@ -63,14 +64,6 @@ function callbackResendAllowed(intent: IPaymentIntent): boolean {
     return intent.createdAt != null && new Date(intent.createdAt as any).getTime() >= since.getTime();
 }
 
-/** creditedAt for a SUCCEEDED payment whose stamp can exist; undefined otherwise. */
-function creditedOf(intent: Pick<IPaymentIntent, 'status' | 'metadata' | 'createdAt'>): boolean | undefined {
-    if (intent.status !== PaymentStatus.SUCCEEDED) return undefined;
-    if (intent.metadata?.creditedAt) return true;
-    const since = callbackResendSince();
-    if (!since || intent.createdAt == null || new Date(intent.createdAt as any).getTime() < since.getTime()) return undefined;
-    return false;
-}
 
 export const AGE_BUCKETS = ['<24h', '24-48h', '48-72h', '>72h'] as const;
 
@@ -220,7 +213,7 @@ class SupportFinanceService {
         if (!intent) throw new AppError('Payment intent not found', 404);
         const checkedAt = new Date().toISOString();
         if (!intent.gatewayPaymentId) {
-            return { result: 'not_found', provider: intent.gateway, providerStatus: 'NO_PROVIDER_REFERENCE', providerRef: '', checkedAt, requestId, internalStatus: intent.status, applied: false, credited: creditedOf(intent) };
+            return { result: 'not_found', provider: intent.gateway, providerStatus: 'NO_PROVIDER_REFERENCE', providerRef: '', checkedAt, requestId, internalStatus: intent.status, applied: false, credited: intent.metadata?.creditedAt ? true : undefined };
         }
         const answer = await verifyPayinAtProvider(intent.gateway, intent.gatewayPaymentId, { countryCode: intent.countryCode });
         const final = intent.status === PaymentStatus.SUCCEEDED || intent.status === PaymentStatus.FAILED;
@@ -241,9 +234,14 @@ class SupportFinanceService {
             }
         }
 
-        const after = await PaymentIntentModel.findOne({ sessionId }).select('status createdAt metadata.creditedAt').lean<IPaymentIntent>();
+        const after = await PaymentIntentModel.findOne({ sessionId }).select('status metadata.creditedAt').lean<IPaymentIntent>();
         const applied = !!after && after.status !== intent.status;
-        const credited = after ? creditedOf(after) : undefined;
+        // `false` only when this recheck itself sent the paid callback and it was refused; a
+        // concurrent recheck may still be completing it, and an older payment has no stamp:
+        // both stay unknown (support then looks at the member's packs).
+        const ranCallback = callbackResent || recovered || (applied && after?.status === PaymentStatus.SUCCEEDED);
+        const credited = after?.metadata?.creditedAt ? true
+            : after?.status === PaymentStatus.SUCCEEDED && ranCallback ? false : undefined;
         log.info(`[${requestId}] payin recheck ${sessionId}: provider ${answer.result} (${answer.providerStatus}), intent ${intent.status} → ${after?.status}`
             + `${recovered ? ', recovered from FAILED' : ''}${callbackResent ? ', paid callback resent' : ''}, credited ${credited}`);
         return { ...this.publicAnswer(answer), checkedAt, requestId, internalStatus: after?.status, applied, credited, recovered, callbackResent };
@@ -258,9 +256,18 @@ class SupportFinanceService {
                     await paymentService.checkFeexpayTransactionStatus(intent.gatewayPaymentId!);
                     break;
                 case PaymentGateway.MONEYFUSION: {
-                    const raw = (answer.details?.raw as any) || {};
+                    // MoneyFusion's own status answer is handed over as the verified data. A sandbox
+                    // answer has none: the handler then asks the sandbox itself. A real reference
+                    // without that answer is never replayed: the handler could trust the event we
+                    // build here (MONEYFUSION_PAYIN_TRUST_WEBHOOK_SINCE).
+                    const raw = answer.details?.raw as any;
+                    const sandboxRef = sandbox.isSandboxActive() && sandbox.isSandboxRef(intent.gatewayPaymentId);
+                    if (!raw && !sandboxRef) {
+                        log.warn(`[${requestId}] recheck ${sessionId}: no MoneyFusion status answer to replay`);
+                        break;
+                    }
                     const event = answer.result === 'confirmed' ? 'payin.session.completed' : 'payin.session.cancelled';
-                    await paymentService.handleMoneyFusionPayinWebhook({ ...raw, event, tokenPay: intent.gatewayPaymentId }, raw);
+                    await paymentService.handleMoneyFusionPayinWebhook({ ...(raw || {}), event, tokenPay: intent.gatewayPaymentId }, raw || undefined);
                     break;
                 }
                 case PaymentGateway.CINETPAY:
