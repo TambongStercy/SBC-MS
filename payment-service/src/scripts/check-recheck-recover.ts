@@ -206,7 +206,7 @@ const main = async () => {
         const r = await supportFinanceService.recheckPayin(sessionId, 'rid-5');
         assert.strictEqual(r.result, 'pending');
         assert.strictEqual(r.callbackResent, false);
-        assert.strictEqual(r.credited, false);
+        assert.strictEqual(r.credited, undefined, 'no callback by this recheck: unknown');
         assert.strictEqual(callbacks.length, 0);
         ok('(5) SUCCEEDED payment not credited, provider not confirming: no callback');
     }
@@ -241,6 +241,7 @@ const main = async () => {
         assert.strictEqual(d.status, PaymentStatus.SUCCEEDED);
         assert.strictEqual(callbacks.length, 1, 'one callback');
         assert.ok(rs.filter((r: any) => r.recovered).length <= 1);
+        assert.ok(rs.every((r: any) => r.credited !== false), 'a losing recheck never reports « not credited »');
         assert.strictEqual(d.failureHistory.length, 1);
         ok('(8) three rechecks at once on a FAILED-but-paid payment: completed once, one callback');
     }
@@ -269,6 +270,56 @@ const main = async () => {
         assert.strictEqual(callbacks.length, 0);
         delete process.env.PAYIN_CALLBACK_RESEND_SINCE;
         ok('(10) PAYIN_CALLBACK_RESEND_SINCE=off turns the resend off');
+    }
+
+    // (11) Sandbox (preprod): MoneyFusion's sandbox answer carries no raw reply; the handler asks the
+    // sandbox itself, so a FAILED-but-paid and a pending payment both complete.
+    {
+        const config = require('../config').default;
+        config.sandboxEnabled = true;
+        try {
+            callbacks.length = 0; callbackAnswer = 200;
+            const sbx = () => `SBX-success-${Date.now() - 60_000}-${Math.random().toString(36).slice(2, 8)}`;
+            const failedOne = await makeIntent({ status: PaymentStatus.FAILED, failure });
+            await PaymentIntentModel.updateOne({ sessionId: failedOne.sessionId }, { $set: { gatewayPaymentId: sbx() } });
+            const r1 = await supportFinanceService.recheckPayin(failedOne.sessionId, 'rid-11a');
+            assert.strictEqual(r1.result, 'confirmed');
+            assert.strictEqual(r1.recovered, true);
+            assert.strictEqual((await doc(failedOne.sessionId)).status, PaymentStatus.SUCCEEDED);
+            const pendingOne = await makeIntent({ status: PaymentStatus.PENDING_PROVIDER });
+            await PaymentIntentModel.updateOne({ sessionId: pendingOne.sessionId }, { $set: { gatewayPaymentId: sbx() } });
+            const r2 = await supportFinanceService.recheckPayin(pendingOne.sessionId, 'rid-11b');
+            assert.strictEqual(r2.applied, true);
+            assert.strictEqual((await doc(pendingOne.sessionId)).status, PaymentStatus.SUCCEEDED);
+            assert.strictEqual(callbacks.length, 2);
+        } finally {
+            config.sandboxEnabled = false;
+        }
+        ok('(11) sandbox MoneyFusion (no raw answer): FAILED-but-paid recovered and pending completed');
+    }
+
+    // (12) A real MoneyFusion reference whose status answer has no raw reply is never replayed.
+    {
+        callbacks.length = 0;
+        const { sessionId, token } = await makeIntent({ status: PaymentStatus.PENDING_PROVIDER });
+        const pv = require('../services/provider-verification.service');
+        const real = pv.verifyPayinAtProvider;
+        const sf = require('../services/support-finance.service');
+        // Stand-in answer without details (as if the provider module had returned none).
+        const realGet2 = (axios as any).get;
+        (axios as any).get = async (url: string, cfg?: any) => url.includes(token)
+            ? { data: { statut: true, data: { statut: 'paid', Montant: 2085.5, frais: 64.5 } } }
+            : realGet2(url, cfg);
+        try {
+            // Drop `raw` by replaying through the private method with an answer lacking details.
+            await (sf.supportFinanceService as any).replayHandler(await doc(sessionId), { result: 'confirmed', provider: 'moneyfusion', providerStatus: 'paid', providerRef: token }, 'rid-12');
+            assert.strictEqual((await doc(sessionId)).status, PaymentStatus.PENDING_PROVIDER, 'not applied without the status answer');
+            assert.strictEqual(callbacks.length, 0);
+        } finally {
+            (axios as any).get = realGet2;
+            void real;
+        }
+        ok('(12) real MoneyFusion reference without a status answer: not replayed');
     }
 
     console.log(`\nALL PASSED (${passed})`);
