@@ -11,14 +11,16 @@ const check = (body: object) =>
     request(getApp()).post('/api/support/me/activation/check').set('Authorization', `Bearer ${memberToken(USER)}`).send(body);
 
 /** payment-service mocked: one payin, and a recheck that answers `recheck`. */
-function payment(payin: object, recheck = { result: 'not_found', provider: 'MoneyFusion', checkedAt: new Date().toISOString() }) {
+function payment(payin: object, recheck: object = { result: 'not_found', provider: 'MoneyFusion', checkedAt: new Date().toISOString() }, members: object[] = []) {
     return mockFetch({
         '/payins/lookup': () => ({ json: { success: true, data: { sessionId: 'S1', amount: 2150, currency: 'XAF', createdAt: new Date().toISOString(), ...payin } } }),
         '/payins/S1/recheck': () => ({ json: { success: true, data: recheck } }),
         '127.0.0.1:9/api/notifications': () => ({ json: { success: true } }),
-        '127.0.0.1:9/api/users': () => ({ json: { success: true, data: [] } }),
+        '127.0.0.1:9/api/users': () => ({ json: { success: true, data: members } }),
     });
 }
+const confirmed = (extra: object) => ({ result: 'confirmed', provider: 'moneyfusion', providerStatus: 'paid', checkedAt: new Date().toISOString(), ...extra });
+const paidPayin = { gateway: 'moneyfusion', status: 'SUCCEEDED', gatewayRef: 'MF-9' };
 
 describe('member activation check', () => {
     it('a payment never sent to an operator: plain answer, no operator call, no case', async () => {
@@ -84,6 +86,77 @@ describe('member activation check', () => {
             expect(debited.body.data.ticketId).toBeTruthy();
             expect((await Case.findOne().lean())!.summary).toMatch(/aucun paiement SBC/);
             expect(await Ticket.countDocuments()).toBe(1);
+        } finally {
+            f.restore();
+        }
+    });
+
+    it('a confirmed payment the pack service accepted: plain « confirmé », no case', async () => {
+        const f = payment(paidPayin, confirmed({ internalStatus: 'SUCCEEDED', credited: true, callbackResent: true }));
+        try {
+            const r = await check({ sessionId: 'S1' });
+            expect(r.body.data).toMatchObject({ result: 'confirmed', ticketId: null });
+            expect(r.body.data.needsAgent).toBeUndefined();
+            expect(await Case.countDocuments()).toBe(0);
+        } finally {
+            f.restore();
+        }
+    });
+
+    it('a confirmed payment the pack service still refuses: one case and one ticket, the member is told an agent finishes it', async () => {
+        const f = payment(paidPayin, confirmed({ internalStatus: 'SUCCEEDED', credited: false, callbackResent: true }));
+        try {
+            const r = await check({ sessionId: 'S1' });
+            expect(r.body.data).toMatchObject({ result: 'confirmed', needsAgent: true });
+            expect(r.body.data.ticketId).toBeTruthy();
+            expect(r.body.data.message).toMatch(/Un agent va terminer l’activation/);
+            const again = await check({ sessionId: 'S1' });
+            expect(again.body.data.ticketId).toBe(r.body.data.ticketId);
+            expect(await Case.countDocuments({ type: 'activation' })).toBe(1);
+            expect((await Case.findOne().lean())!.summary).toMatch(/confirmé par l’opérateur mais le pack n’a pas été activé/);
+            expect(await Ticket.countDocuments()).toBe(1);
+        } finally {
+            f.restore();
+        }
+    });
+
+    it('a confirmed payment payment-service refused to apply (still FAILED): case and ticket', async () => {
+        const f = payment({ ...paidPayin, status: 'FAILED' }, confirmed({ internalStatus: 'FAILED', recovered: false }));
+        try {
+            const r = await check({ sessionId: 'S1' });
+            expect(r.body.data).toMatchObject({ result: 'confirmed', needsAgent: true });
+            expect((await Case.findOne().lean())!.summary).toMatch(/refusé par le service paiement/);
+        } finally {
+            f.restore();
+        }
+    });
+
+    it('an older confirmed payment (credited unknown): case only when the member has no active pack', async () => {
+        const old = confirmed({ internalStatus: 'SUCCEEDED' });
+        let f = payment(paidPayin, old, [{ _id: USER, subscriptions: [{ type: 'CLASSIQUE', status: 'active' }] }]);
+        try {
+            const r = await check({ sessionId: 'S1' });
+            expect(r.body.data.ticketId).toBeNull();
+            expect(await Case.countDocuments()).toBe(0);
+        } finally {
+            f.restore();
+        }
+        f = payment(paidPayin, old, [{ _id: USER, subscriptions: [] }]);
+        try {
+            const r = await check({ sessionId: 'S1' });
+            expect(r.body.data).toMatchObject({ result: 'confirmed', needsAgent: true });
+            expect((await Case.findOne().lean())!.summary).toMatch(/aucun pack actif/);
+        } finally {
+            f.restore();
+        }
+    });
+
+    it('a payment just recovered from FAILED and credited: plain « confirmé »', async () => {
+        const f = payment({ ...paidPayin, status: 'FAILED' }, confirmed({ internalStatus: 'SUCCEEDED', recovered: true, credited: true, applied: true }));
+        try {
+            const r = await check({ sessionId: 'S1' });
+            expect(r.body.data).toMatchObject({ result: 'confirmed', ticketId: null });
+            expect(await Case.countDocuments()).toBe(0);
         } finally {
             f.restore();
         }

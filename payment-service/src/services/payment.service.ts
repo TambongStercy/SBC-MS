@@ -3340,14 +3340,14 @@ class PaymentService {
     /**
      * Notifies the originating service about the payment intent status update.
      */
-    private async notifyOriginatingService(paymentIntent: IPaymentIntent): Promise<void> {
+    private async notifyOriginatingService(paymentIntent: IPaymentIntent): Promise<boolean> {
         const { sessionId, status, metadata } = paymentIntent;
         const originatingService = metadata?.originatingService;
         const callbackUrl = metadata?.callbackPath;
 
         if (!originatingService || !callbackUrl || typeof originatingService !== 'string' || typeof callbackUrl !== 'string') {
             log.warn(`Cannot notify originating service for PaymentIntent ${sessionId}: missing/invalid originatingService or callbackPath in metadata.`);
-            return;
+            return false;
         }
 
         // The request below carries our service secret: never send it off-platform.
@@ -3355,7 +3355,7 @@ class PaymentService {
         if (!verdict.allowed) {
             if (callbackAllowlistEnforced()) {
                 log.error(`Callback for PaymentIntent ${sessionId} NOT sent: ${verdict.reason} (${callbackUrl})`);
-                return;
+                return false;
             }
             log.warn(`Callback for PaymentIntent ${sessionId} would be blocked by the allowlist: ${verdict.reason} (${callbackUrl})`);
         }
@@ -3382,6 +3382,7 @@ class PaymentService {
                 // Security plan Phase 10 funnel: the creating service accepted the paid payment (credited).
                 await PaymentIntentModel.updateOne({ sessionId, 'metadata.creditedAt': { $exists: false } }, { $set: { 'metadata.creditedAt': new Date() } }).catch(() => undefined);
             }
+            return true;
         } catch (error: any) {
             log.error(`Failed to send callback notification to ${originatingService} for PaymentIntent ${sessionId}:`, {
                 url: callbackUrl,
@@ -3389,7 +3390,25 @@ class PaymentService {
                 status: error.response?.status
             });
             // Consider adding retry logic or marking the callback as failed
+            return false;
         }
+    }
+
+    /**
+     * Sends the paid callback of a SUCCEEDED payment again, for a payment the
+     * creating service never accepted (no `metadata.creditedAt`): its first
+     * callback failed and nothing retries it. The receivers are idempotent per
+     * session (user-service `subscriptionactivations`, `productpayments`), so a
+     * second delivery never activates or pays commissions twice. Nothing else of
+     * the completion (SSO split, SSO webhook) runs again.
+     */
+    public async resendPaidCallback(sessionId: string): Promise<{ sent: boolean; credited: boolean }> {
+        const intent = await paymentIntentRepository.findBySessionId(sessionId);
+        if (!intent || intent.status !== PaymentStatus.SUCCEEDED) return { sent: false, credited: false };
+        if (intent.metadata?.creditedAt) return { sent: false, credited: true };
+        const sent = await this.notifyOriginatingService(intent);
+        log.warn(`Paid callback of ${sessionId} sent again (${sent ? 'accepted' : 'not accepted'})`);
+        return { sent: true, credited: sent };
     }
 
     /**
