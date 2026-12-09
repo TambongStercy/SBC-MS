@@ -30,6 +30,46 @@ export interface RecheckResult {
     internalStatus?: string;
     /** True when this recheck moved our record. */
     applied?: boolean;
+    /**
+     * Payins: whether the creating service accepted the paid payment
+     * (`metadata.creditedAt`). Undefined when we cannot tell (not paid, or a
+     * payment from before the stamp existed).
+     */
+    credited?: boolean;
+    /** Payins: a FAILED payment the provider confirms was completed by this recheck. */
+    recovered?: boolean;
+    /** Payins: the paid callback was sent again by this recheck. */
+    callbackResent?: boolean;
+}
+
+/**
+ * PAYIN_CALLBACK_RESEND_SINCE (ISO date): payments created before it are never
+ * re-sent their paid callback. Before the 2026-11-30 release user-service did not
+ * record which payment activated a pack and payment-service did not stamp
+ * `creditedAt`, so an older payment cannot be told apart from one already applied.
+ */
+const DEFAULT_RESEND_SINCE = '2026-12-01T00:00:00Z';
+export function callbackResendSince(): Date | null {
+    const raw = (process.env.PAYIN_CALLBACK_RESEND_SINCE ?? DEFAULT_RESEND_SINCE).trim();
+    if (!raw || raw === 'off') return null;
+    const d = new Date(raw);
+    return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function callbackResendAllowed(intent: IPaymentIntent): boolean {
+    const since = callbackResendSince();
+    if (!since || intent.metadata?.creditedAt) return false;
+    if (intent.metadata?.originatingService !== 'user-service') return false;
+    return intent.createdAt != null && new Date(intent.createdAt as any).getTime() >= since.getTime();
+}
+
+/** creditedAt for a SUCCEEDED payment whose stamp can exist; undefined otherwise. */
+function creditedOf(intent: Pick<IPaymentIntent, 'status' | 'metadata' | 'createdAt'>): boolean | undefined {
+    if (intent.status !== PaymentStatus.SUCCEEDED) return undefined;
+    if (intent.metadata?.creditedAt) return true;
+    const since = callbackResendSince();
+    if (!since || intent.createdAt == null || new Date(intent.createdAt as any).getTime() < since.getTime()) return undefined;
+    return false;
 }
 
 export const AGE_BUCKETS = ['<24h', '24-48h', '48-72h', '>72h'] as const;
@@ -163,54 +203,122 @@ class SupportFinanceService {
     }
 
     /**
-     * Asks the provider, then — only if it gives a final answer and the intent is
-     * not final yet — replays the provider's real handler, whose conditional
-     * write completes the intent at most once (handlePaymentCompletion runs once).
-     * An intent already SUCCEEDED is never replayed (the subscription callback
-     * is not idempotent before phase 3).
+     * Asks the provider, then acts on a final answer:
+     *  - intent not final yet: replays the provider's real handler, whose
+     *    conditional write completes the intent at most once;
+     *  - intent FAILED but the provider confirms the payment (a wrong or early
+     *    "failed"): reopens it in one conditional write (FAILED → PENDING_PROVIDER)
+     *    and replays the handler, so its own checks (amount, session) decide; if it
+     *    does not end SUCCEEDED, FAILED is put back;
+     *  - intent SUCCEEDED but never accepted by the creating service (no
+     *    `metadata.creditedAt`, user-service only, created since
+     *    PAYIN_CALLBACK_RESEND_SINCE) and the provider confirms: the paid callback
+     *    is sent again. user-service applies a payment once per session id.
      */
     async recheckPayin(sessionId: string, requestId: string): Promise<RecheckResult> {
         const intent = await PaymentIntentModel.findOne({ sessionId }).lean<IPaymentIntent>();
         if (!intent) throw new AppError('Payment intent not found', 404);
         const checkedAt = new Date().toISOString();
         if (!intent.gatewayPaymentId) {
-            return { result: 'not_found', provider: intent.gateway, providerStatus: 'NO_PROVIDER_REFERENCE', providerRef: '', checkedAt, requestId, internalStatus: intent.status, applied: false };
+            return { result: 'not_found', provider: intent.gateway, providerStatus: 'NO_PROVIDER_REFERENCE', providerRef: '', checkedAt, requestId, internalStatus: intent.status, applied: false, credited: creditedOf(intent) };
         }
         const answer = await verifyPayinAtProvider(intent.gateway, intent.gatewayPaymentId, { countryCode: intent.countryCode });
-        let applied = false;
         const final = intent.status === PaymentStatus.SUCCEEDED || intent.status === PaymentStatus.FAILED;
         const replayable = answer.result === 'confirmed' || (answer.result === 'failed' && intent.status !== PaymentStatus.SUCCEEDED);
+        let recovered = false;
+        let callbackResent = false;
+
         if (!final && replayable) {
+            await this.replayHandler(intent, answer, requestId);
+        } else if (intent.status === PaymentStatus.FAILED && answer.result === 'confirmed') {
+            recovered = await this.recoverFailed(intent, answer, requestId);
+        } else if (intent.status === PaymentStatus.SUCCEEDED && answer.result === 'confirmed' && callbackResendAllowed(intent)) {
             try {
-                switch (intent.gateway) {
-                    case PaymentGateway.FEEXPAY:
-                        await paymentService.checkFeexpayTransactionStatus(intent.gatewayPaymentId);
-                        break;
-                    case PaymentGateway.MONEYFUSION: {
-                        const raw = (answer.details?.raw as any) || {};
-                        const event = answer.result === 'confirmed' ? 'payin.session.completed' : 'payin.session.cancelled';
-                        await paymentService.handleMoneyFusionPayinWebhook({ ...raw, event, tokenPay: intent.gatewayPaymentId }, raw);
-                        break;
-                    }
-                    case PaymentGateway.CINETPAY:
-                        await paymentService.handleCinetPayWebhook({ merchant_transaction_id: intent.sessionId });
-                        break;
-                    case PaymentGateway.NOWPAYMENTS:
-                        await paymentService.handleNowPaymentsWebhook({
-                            payment_id: intent.gatewayPaymentId, order_id: intent.sessionId, payment_status: answer.providerStatus,
-                        });
-                        break;
-                    default:
-                        log.warn(`Recheck ${sessionId}: no handler for gateway ${intent.gateway}`);
-                }
+                const r = await paymentService.resendPaidCallback(sessionId);
+                callbackResent = r.sent;
             } catch (err: any) {
-                log.error(`Recheck ${sessionId}: replaying the ${intent.gateway} handler failed: ${err.message}`);
+                log.error(`[${requestId}] recheck ${sessionId}: resending the paid callback failed: ${err.message}`);
             }
         }
+
+        const after = await PaymentIntentModel.findOne({ sessionId }).select('status createdAt metadata.creditedAt').lean<IPaymentIntent>();
+        const applied = !!after && after.status !== intent.status;
+        const credited = after ? creditedOf(after) : undefined;
+        log.info(`[${requestId}] payin recheck ${sessionId}: provider ${answer.result} (${answer.providerStatus}), intent ${intent.status} → ${after?.status}`
+            + `${recovered ? ', recovered from FAILED' : ''}${callbackResent ? ', paid callback resent' : ''}, credited ${credited}`);
+        return { ...this.publicAnswer(answer), checkedAt, requestId, internalStatus: after?.status, applied, credited, recovered, callbackResent };
+    }
+
+    /** The provider's real handler, for an answer we already have. Never throws. */
+    private async replayHandler(intent: IPaymentIntent, answer: ProviderAnswer, requestId: string): Promise<void> {
+        const sessionId = intent.sessionId;
+        try {
+            switch (intent.gateway) {
+                case PaymentGateway.FEEXPAY:
+                    await paymentService.checkFeexpayTransactionStatus(intent.gatewayPaymentId!);
+                    break;
+                case PaymentGateway.MONEYFUSION: {
+                    const raw = (answer.details?.raw as any) || {};
+                    const event = answer.result === 'confirmed' ? 'payin.session.completed' : 'payin.session.cancelled';
+                    await paymentService.handleMoneyFusionPayinWebhook({ ...raw, event, tokenPay: intent.gatewayPaymentId }, raw);
+                    break;
+                }
+                case PaymentGateway.CINETPAY:
+                    await paymentService.handleCinetPayWebhook({ merchant_transaction_id: intent.sessionId });
+                    break;
+                case PaymentGateway.NOWPAYMENTS:
+                    await paymentService.handleNowPaymentsWebhook({
+                        payment_id: intent.gatewayPaymentId, order_id: intent.sessionId, payment_status: answer.providerStatus,
+                    });
+                    break;
+                default:
+                    log.warn(`[${requestId}] recheck ${sessionId}: no handler for gateway ${intent.gateway}`);
+            }
+        } catch (err: any) {
+            log.error(`[${requestId}] recheck ${sessionId}: replaying the ${intent.gateway} handler failed: ${err.message}`);
+        }
+    }
+
+    /**
+     * FAILED intent the provider now confirms. Reopened only from FAILED (one
+     * conditional write, so two rechecks cannot both reopen it); the failure goes to
+     * failureHistory. If the handler does not complete it, FAILED and the failure
+     * come back, again only from the state we left it in.
+     */
+    private async recoverFailed(intent: IPaymentIntent, answer: ProviderAnswer, requestId: string): Promise<boolean> {
+        const sessionId = intent.sessionId;
+        const marker = { at: new Date(), requestId, providerStatus: answer.providerStatus, previousFailure: intent.failure ?? null };
+        const reopen: Record<string, any> = {
+            $set: { status: PaymentStatus.PENDING_PROVIDER, 'metadata.recoveredFromFailed': marker },
+            $unset: { failure: '' },
+            $push: { webhookHistory: { timestamp: new Date(), status: PaymentStatus.PENDING_PROVIDER, providerData: { recheckRecovery: true, requestId, providerStatus: answer.providerStatus } } },
+        };
+        if (intent.failure) reopen.$push.failureHistory = intent.failure;
+        const reopened = await PaymentIntentModel.updateOne({ sessionId, status: PaymentStatus.FAILED }, reopen);
+        if (reopened.modifiedCount !== 1) {
+            log.info(`[${requestId}] recheck ${sessionId}: FAILED intent moved meanwhile, not reopened`);
+            return false;
+        }
+        log.warn(`[${requestId}] recheck ${sessionId}: provider confirms a FAILED payment (${answer.providerStatus}); reopened, replaying the ${intent.gateway} handler`);
+        await this.replayHandler({ ...intent, status: PaymentStatus.PENDING_PROVIDER } as IPaymentIntent, answer, requestId);
+
         const after = await PaymentIntentModel.findOne({ sessionId }).select('status').lean();
-        applied = !!after && after.status !== intent.status;
-        log.info(`[${requestId}] payin recheck ${sessionId}: provider ${answer.result} (${answer.providerStatus}), intent ${intent.status} → ${after?.status}`);
-        return { ...this.publicAnswer(answer), checkedAt, requestId, internalStatus: after?.status, applied };
+        if (after?.status === PaymentStatus.SUCCEEDED) return true;
+
+        const restore: Record<string, any> = {
+            $set: { status: PaymentStatus.FAILED, 'metadata.recoveredFromFailed.outcome': 'not_applied' },
+            $push: { webhookHistory: { timestamp: new Date(), status: PaymentStatus.FAILED, providerData: { recheckRecovery: 'not_applied', requestId } } },
+        };
+        if (intent.failure) {
+            restore.$set.failure = intent.failure;
+            restore.$pop = { failureHistory: 1 };
+        }
+        const restored = await PaymentIntentModel.updateOne(
+            { sessionId, status: PaymentStatus.PENDING_PROVIDER, 'metadata.recoveredFromFailed.requestId': requestId },
+            restore,
+        );
+        log.warn(`[${requestId}] recheck ${sessionId}: confirmed FAILED payment not applied by the handler (now ${after?.status}); ${restored.modifiedCount === 1 ? 'FAILED put back' : 'left as is (moved meanwhile)'}`);
+        return false;
     }
 
     /**

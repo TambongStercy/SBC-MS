@@ -92,8 +92,44 @@ export async function memberActivationCheck(userId: string, input: { sessionId?:
         return { result: result.result, message: memberMessage(result.result), statusLabel: PAYIN_STATUS_LABELS[result.result], ticketId, ticketNumber: number };
     }
     if (result.result === 'pending') await schedule(payin.sessionId, userId);
+    if (result.result === 'confirmed') {
+        const stuck = await confirmedButNotApplied(userId, result);
+        if (stuck) {
+            // The operator has the money but the pack did not follow: an agent finishes it.
+            const { ticketId, number } = await openActivationCaseAndTicket(userId, payin.sessionId, { ...result, notApplied: stuck } as any, 'session', payin.gateway);
+            return { result: result.result, needsAgent: true, message: CONFIRMED_NEEDS_AGENT, statusLabel: PAYIN_STATUS_LABELS.confirmed, ticketId, ticketNumber: number };
+        }
+    }
     return { result: result.result, message: memberMessage(result.result), statusLabel: PAYIN_STATUS_LABELS[result.result], ticketId: null };
 }
+
+const CONFIRMED_NEEDS_AGENT = 'L’opérateur confirme votre paiement, mais votre compte n’a pas pu être activé automatiquement. Un agent va terminer l’activation : nous avons ouvert une demande pour vous.';
+
+/**
+ * A payment the operator confirms whose effect did not follow, or null:
+ *  - `rejected`: still FAILED on our side (payment-service refused to apply it,
+ *    e.g. the amount paid is below the price);
+ *  - `not_credited`: SUCCEEDED, but the pack service refused or never got the
+ *    paid callback (payment-service just sent it again, in vain);
+ *  - `not_activated`: SUCCEEDED from before the credited stamp existed, and the
+ *    member has no active pack.
+ */
+async function confirmedButNotApplied(userId: string, r: RecheckResult): Promise<'rejected' | 'not_credited' | 'not_activated' | null> {
+    if (r.internalStatus === 'FAILED') return 'rejected';
+    if (r.internalStatus !== 'SUCCEEDED') return null;
+    if (r.credited === true) return null;
+    if (r.credited === false) return 'not_credited';
+    const member = await getSupportMember(userId).catch(() => null);
+    if (!member) return null;
+    const active = (member.subscriptions ?? []).some((s) => s.status === 'active' && PAID_PACKS.includes(String(s.type).toUpperCase()));
+    return active ? null : 'not_activated';
+}
+
+const NOT_APPLIED_TEXT: Record<string, string> = {
+    rejected: 'refusé par le service paiement (montant ou session à vérifier)',
+    not_credited: 'le pack n’a pas été activé (rappel refusé par le service membre)',
+    not_activated: 'le membre n’a aucun pack actif',
+};
 
 /** One case per (member, payment); one open ticket per case. */
 export async function openActivationCaseAndTicket(userId: string, ref: string, result: Partial<RecheckResult>, kind: 'session' | 'reference', gateway?: string) {
@@ -101,7 +137,9 @@ export async function openActivationCaseAndTicket(userId: string, ref: string, r
         type: 'activation', dedupKey: `activation:${userId}:${ref}`, severity: 'warning',
         summary: `Activation : ${(result.result as string) === 'not_finished' ? 'le membre dit avoir été débité pour un paiement jamais envoyé à un opérateur'
             : (result.result as string) === 'unknown_reference' ? 'le membre dit avoir été débité ; sa référence ne correspond à aucun paiement SBC (à vérifier chez l’opérateur avec son numéro et le SMS)'
-            : result.result === 'provider_unavailable' ? 'paiement non vérifiable (opérateur indisponible)' : 'paiement introuvable chez l’opérateur'}`,
+            : result.result === 'provider_unavailable' ? 'paiement non vérifiable (opérateur indisponible)'
+            : result.result === 'confirmed' ? `paiement confirmé par l’opérateur mais ${NOT_APPLIED_TEXT[(result as any).notApplied as string] ?? 'non appliqué'}`
+            : 'paiement introuvable chez l’opérateur'}`,
         subject: { userId, sessionId: kind === 'session' ? ref : undefined, gateway }, details: { reference: kind === 'reference' ? ref : undefined },
     }, 'member-check');
     await recordCheck(caseId, `member:${userId}`, result);
@@ -113,7 +151,9 @@ export async function openActivationCaseAndTicket(userId: string, ref: string, r
     const ticket = await createTicket({
         memberId: userId, category: 'activation_paiement', source: 'system',
         subject: 'Paiement à vérifier pour l’activation',
-        body: `Vérification automatique du paiement ${ref} : ${PAYIN_STATUS_LABELS[result.result ?? 'not_found']}. Un agent va vérifier auprès de l’opérateur.`,
+        body: result.result === 'confirmed'
+            ? `Vérification automatique du paiement ${ref} : ${PAYIN_STATUS_LABELS.confirmed}, mais l’activation n’a pas suivi. Un agent va la terminer.`
+            : `Vérification automatique du paiement ${ref} : ${PAYIN_STATUS_LABELS[result.result ?? 'not_found']}. Un agent va vérifier auprès de l’opérateur.`,
         caseId: new Types.ObjectId(caseId), author: { type: 'system', name: 'SBC Support' },
     });
     await Case.updateOne({ _id: caseId }, { $set: { ticketId: ticket._id } });

@@ -600,6 +600,10 @@ push), so a hijacker cannot silence it.
   (409): the public submit route used to re-initiate any status, a paid one included.
 - **Funnel stamps:** `metadata.pageOpenedAt`/`pageOpens` (payment page render),
   `metadata.creditedAt` (creating service answered 2xx to a paid callback).
+  A failed callback is not retried by itself; the member's « Vérifier ce paiement » (support
+  recheck) sends it again for payments since `PAYIN_CALLBACK_RESEND_SINCE`, and recovers a FAILED
+  payment the operator confirms (2026-12-09, `docs/support/CONTRACT.md` §2.2,
+  `src/scripts/check-recheck-recover.ts`).
 - **Reconciler:** every 5 min, each waiting payment re-checked every 15 min
   (`PAYIN_RECONCILE_EVERY_MIN`); after 72 h (`PAYIN_EXPIRE_AFTER_HOURS`) a payment
   whose provider answered at least once becomes EXPIRED with failure
