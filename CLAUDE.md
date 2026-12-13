@@ -2556,6 +2556,25 @@ refused payout fails at initiation (status `failed`, wallet untouched).
 MF validates key, then fields (amount 0 counts as missing), then `withdraw_mode`,
 and only then the IP, so a probe needs a real operator slug to reach the check.
 
+### MoneyFusion payout status API exists (found 2026-12-13)
+
+The "no status API" notes below are out of date.
+- **Route:** `GET https://pay.moneyfusion.net/api/v1/payout/check-status/<tokenPay>` returns
+  `{tokenPay, status: success|failed|pending, phone, method, amount, createdAt}` (documented in
+  their payout page). It answers without the private key.
+- **`amount`:** our net plus MoneyFusion's 2.5 % fee, i.e. our gross rounded (2,182 sent →
+  2,237).
+- **Audit 2026-12-13:** of 85 withdrawals completed by hand that have a token, 77 were
+  `success` and 8 were still `pending` at MoneyFusion. They were debited but not paid by MF:
+  - one RDC (`9HBQPR6xT2knxVba`, sent 2 Oct, the only RDC payout ever sent);
+  - one Mali;
+  - six Burkina, about 28 k F in all.
+- **Use this route** before marking anything completed, and in a reconciler instead of the
+  dashboard.
+- **Non-CFA payouts (RDC, Guinea, Ghana) are still open.** We don't know whether `amount` is
+  read in F or in the country's currency (`/withdraw/methods` lists RDC USD, GN GNF, GH GHS).
+  The member app asks for XAF while the request path reads the number as CDF/GHS.
+
 ### MF dashboard limits — what you can and can't verify
 
 Sterling confirmed empirically 2026-06-29:
