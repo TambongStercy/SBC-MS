@@ -2198,14 +2198,12 @@ Impact Challenge (tombola-service `/api/challenges`) is untouched until v2 repla
   callback → 5 votes once; admin refund → +1 000 F deposit; balance purchase and balance refund,
   each one wallet movement under its own reference.
 
-### SBC Invest (invest-service, phase 1, 2026-12-15)
+### SBC Invest (invest-service, phases 1 to 5, 2026-12-15)
 
 Members buy parts of an SBC account created by the admin; the commissions that account earns
-are shared among the holders (phase 2). Plan (French, for validation): Claude Doc « SBC Invest —
+are shared among the holders. API contract: `docs/invest/CONTRACT.md`. Plan (French, for validation): Claude Doc « SBC Invest —
 plan de la fonctionnalité ». **Sales stay off on prod (`INVEST_SALES_MODE=off`) until the legal
-opinion (AMF-UMOA / COSUMAF) and Rufus's go.** Phases: 1 accounts + purchases (this), 2 revenue
-sharing + Invest wallet (7th ledger balance) + reconciliation, 3 member app, 4 admin UI + support
-+ notifications, 5 resale.
+opinion (AMF-UMOA / COSUMAF) and Rufus's go.**
 - **Service:** `invest-service`, pm2 `invest-service` 3014 / `invest-preprod` 6014, DB `sbc_invest`
   / `sbc_invest_preprod`, health `/health`. Gateway `/api/invest/*` (`INVEST_SERVICE_URL`), admin
   routes `/api/invest/admin/*` = module `invest`; `/api/invest/internal/*` is refused at the
@@ -2240,8 +2238,40 @@ sharing + Invest wallet (7th ledger balance) + reconciliation, 3 member app, 4 a
 - **First deploy:** the usual new-service traps (deploy script picks it up on the 2nd run,
   `npm install` by hand, `INVEST_SERVICE_URL` in `gateway-service/.env`), `.env` from
   `.env.example` (same `SERVICE_SECRET` and `JWT_SECRET` as user-service).
-- Checks: `invest-service/src/scripts/check-invest-p1.ts` (56, real HTTP app + Mongo, stubbed
-  services), `user-service/src/scripts/check-invest-account.ts`, gateway `check-admin-permissions.ts`.
+- **Sharing the revenue** (`earnings`, `distribution`, `checks` services):
+  - Commissions are read from user-service's ledger (the SBC account's main balance) and wait
+    `INVEST_MATURITY_DAYS` (7; support may take one back). Per part = commission × (100 − SBC's cut) %
+    ÷ **total** parts, for the parts held at the instant it arrived (`InvestPartEvent`, the history of
+    every part movement). Unsold parts' share goes to SBC. Below 1 F: micro-francs (BigInt, stored as
+    strings), carried to the next one.
+  - Monthly run, or on demand by an admin. `INVEST_PAYOUT_MODE=off|manual|auto`: `manual` waits for an
+    admin's approval with their code. A distribution is computed, approved, then paid once per holder
+    (reference per payout), resumable after a crash. It is refused while parts change hands
+    (`PARTS_MOVING`) or after a failed money check (`payoutsBlocked`, finance case).
+  - A commission taken back after it was shared is deducted from the next one; wallets are never debited.
+  - Money check every night after 02:30 Douala: ledger = shared + waiting; parts sold = holdings =
+    their history.
+- **Invest wallet:** `users.investBalance`, the 7th ledger balance (`INVEST`), through
+  `walletLedger.applyInc` only. Wallet → SBC balance is one write (`invest-transfer:<user>:<key>`),
+  then the normal withdrawal. No direct withdrawal. `INVEST_TRANSFERS_OPEN=false` stops transfers.
+  First deploy: `snapshot-opening-balances.js --balances=INVEST`, then `blnk-post-openings.js
+  --balances=INVEST` (dry run, then `--apply`).
+- **Resale between members** (`INVEST_RESALE_MODE=off|allowlist|on`, default off): from the Invest wallet,
+  after `INVEST_RESALE_HOLD_DAYS` (90), fee `INVEST_RESALE_FEE_PCT` (2) paid by the seller, price
+  10 % to 300 % of SBC's. Both sides need their authenticator code; neither sees who the other is.
+- **End of an account:** at `endsAt` (last sharing, then closed) or early by an admin (cannot be undone):
+  each holder gets back what their parts cost minus the revenue received, after an admin approves.
+- **Never buyers:** staff who manage SBC Invest (`STAFF_CANNOT_BUY`), the investment accounts themselves.
+  Those accounts' trees are left out of the fraud engine, and they get no dormancy status.
+- **Screens:** member app `/invest*` (SBC-WEB-UI, `RequireAuth`: no pack needed; the menu entry shows only
+  when the server says sales are open for the member or they hold parts), admin « SBC Invest »
+  (module `invest`), support member card « SBC Invest » (`finance.read`, needs `INVEST_SERVICE_URL` in
+  support-service; user-service needs it too, to refuse deleting an account that still holds parts).
+- **Not built:** approval by a second super admin, identity check above an amount, a maximum number of
+  investors, the cap summed over linked accounts, a fraud-engine event on purchases.
+- Checks: `check-invest-p1.ts` (real HTTP app + Mongo, stubbed services), `check-invest-p2.ts` (sharing,
+  reversals, resale, closures, 3,000 holders), user-service `check-invest-account.ts`,
+  `check-invest-wallet.ts`, support `invest-card.test.ts`, gateway `check-admin-permissions.ts`.
 
 ### SBC Support (support-service, 2026-11-17)
 
