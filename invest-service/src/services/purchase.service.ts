@@ -9,7 +9,7 @@ import { childLogger } from '../lib/logger';
 import { available, oid, presentPublic } from './accounts.service';
 import { Actor, audit, SYSTEM } from './audit';
 import {
-    creditBalance, getBuyer, getIntentState, InsufficientBalanceError, openPurchaseIntent, pushMember, refundBalanceSpend,
+    creditBalance, getBuyer, getIntentState, InsufficientBalanceError, memberNames, openPurchaseIntent, pushMember, refundBalanceSpend,
     isRefusal, spendFromBalance, verifyMemberCode, walletSpend, walletSpendRefund,
 } from './clients';
 import { costOf, purchaseEvent } from './earnings.service';
@@ -514,17 +514,22 @@ export const myPurchase = async (userId: string, id: string) => {
 
 // ---------------- admin reads ----------------
 
+/** Purchases an admin should look at: a flag, or a refund not confirmed yet. */
+export const TO_LOOK_AT = [{ flags: { $ne: [] } }, { 'refund.claimedAt': { $exists: true }, status: { $ne: PurchaseStatus.REFUNDED } }];
+
 export const adminPurchases = async (q: Record<string, any>) => {
     const filter: Record<string, unknown> = {};
     if (q.accountId) filter.accountId = oid(q.accountId);
     if (q.userId) filter.userId = oid(q.userId, 'Membre');
     if (q.status && Object.values(PurchaseStatus).includes(q.status)) filter.status = q.status;
-    if (q.flagged === 'true') filter.flags = { $ne: [] };
+    if (q.flagged === 'true') filter.$or = TO_LOOK_AT;
     if (q.before && Types.ObjectId.isValid(String(q.before))) filter._id = { $lt: new Types.ObjectId(String(q.before)) };
     const limit = Math.min(100, Math.max(1, Number(q.limit) || 50));
     const rows = await InvestPurchase.find(filter).sort({ _id: -1 }).limit(limit).lean();
+    const [names, accounts] = await Promise.all([memberNames(rows.map((r) => r.userId)), InvestAccount.find({ _id: { $in: rows.map((r) => r.accountId) } }).select('name').lean()]);
+    const accountName = new Map(accounts.map((a) => [String(a._id), a.name]));
     return {
-        purchases: rows.map((r) => ({ ...presentPurchase(r), userId: String(r.userId), providerStatus: r.providerStatus ?? null, flags: r.flags, refund: r.refund ?? null })),
+        purchases: rows.map((r) => ({ ...presentPurchase(r, accountName.get(String(r.accountId))), userId: String(r.userId), userName: names.get(String(r.userId)) ?? null, providerStatus: r.providerStatus ?? null, flags: r.flags, refund: r.refund ?? null })),
         next: rows.length === limit ? String(rows[rows.length - 1]._id) : null,
     };
 };

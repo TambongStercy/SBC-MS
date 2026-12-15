@@ -33,7 +33,7 @@ export const presentDistribution = (d: IInvestDistribution | Record<string, any>
 });
 
 const assertPayoutsOn = () => {
-    if (config.payoutMode === 'off') throw new AppError('Le partage des revenus est suspendu (INVEST_PAYOUT_MODE=off).', 423, 'PAYOUTS_OFF');
+    if (config.payoutMode === 'off') throw new AppError('Le partage des revenus est suspendu pour le moment.', 423, 'PAYOUTS_OFF');
 };
 
 // ---------------- work it out ----------------

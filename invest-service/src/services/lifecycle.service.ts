@@ -5,7 +5,7 @@ import {
 } from '../database/models';
 import { AppError } from '../lib/errors';
 import { childLogger } from '../lib/logger';
-import { endDate, oid, presentAdmin } from './accounts.service';
+import { badStatus, endDate, oid, presentAdmin } from './accounts.service';
 import { Actor, audit, SYSTEM } from './audit';
 import { creditBalance, getBuyers, isRefusal, openFinanceCase, pushMembers } from './clients';
 import { openDistribution, approveDistribution, prepareDistribution } from './distribution.service';
@@ -36,7 +36,7 @@ export const closeEarly = async (actor: Actor, id: string, body: Record<string, 
     if (!a) throw new AppError('Compte introuvable.', 404, 'NOT_FOUND');
     const now = new Date();
     const r = await startClosing(a, { kind: 'early', startedAt: now, by: actor.userId ?? null, reason }, now);
-    if (!r) throw new AppError(`Impossible depuis l’état « ${a.status} ».`, 409, 'BAD_STATUS');
+    if (!r) throw badStatus(a.status);
     await audit({ actor, action: 'account.closed_early', accountId: a._id, before: { status: a.status }, after: { status: r.status, endsAt: now }, reason });
     return presentAdmin(r);
 };

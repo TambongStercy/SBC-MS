@@ -57,11 +57,11 @@ it and sends the request again by itself.
 | `GET /admin/accounts/:id/holders?page` | `{ total, page, limit, holders:[{userId,name,parts,reservedParts,firstPaidAt}] }` |
 | `GET` / `POST /admin/accounts/:id/distributions` | list / work one out now (409 `NOTHING_TO_SHARE`, `DISTRIBUTION_OPEN`, `PAYOUTS_BLOCKED`, `PARTS_MISMATCH`; 423 `PAYOUTS_OFF`) |
 | `GET /admin/distributions/:id?page` | `{ distribution, total, page, limit, payouts:[{userId,name,parts,amount,status,lastError,paidAt}] }` |
-| `POST /admin/distributions/:id/approve` 🔑 `/retry` 🔑 `/cancel` `/recompute` | approve pays it; `DISTRIBUTION_STALE` → recompute; retry a `blocked` one, or a paid one with `undeliverable` > 0; cancel before approval |
+| `POST /admin/distributions/:id/approve` 🔑 `/retry` 🔑 `/cancel` `/recompute` | approve pays it; `DISTRIBUTION_STALE` → recompute; retry a `blocked` one, or a paid one with `undeliverable` > 0; cancel before approval. `recompute` may answer `{ nothingLeft: true }`; `retry` may answer 200 and still be `blocked`. Payout status `pending\|paid\|none\|undeliverable` |
 | `POST /admin/accounts/:id/check` | runs the money check: `{ ok, reasons, figures }` |
-| `GET /admin/purchases?accountId&status&flagged=true&userId&before` | `{ purchases:[Purchase + userId, providerStatus, flags], next }` |
-| `GET /admin/trades?accountId&status&before` · `GET /admin/listings?accountId&status` | resales |
-| `GET /admin/audit?accountId&scope=admin&before` | `{ entries:[{_id,actor:{role,userId},action,accountId,before,after,reason,at}], next }` |
+| `GET /admin/purchases?accountId&status&flagged=true&userId&before` | `{ purchases:[Purchase + userId, userName, providerStatus, flags], next }`; `flagged=true`: a flag, or a refund not confirmed yet (what `purchasesToLookAt` counts) |
+| `GET /admin/trades?accountId&status&before` · `GET /admin/listings?accountId&status` | resales, with `sellerName` / `buyerName`; trade status also `paid` (parts being moved), `failure` |
+| `GET /admin/audit?accountId&scope=admin&before` | `{ entries:[{_id,actor:{role,userId,name},action,accountId,before,after,reason,at}], next }` |
 
 Distribution: `{ _id, accountId, accountName, seq, kind:'monthly'|'manual'|'final', monthKey, status, from, to, stale, totals:{commissions,commissionCount,reversals,net,sweepXaf,sweepUsd,sbc,sbcCut,sbcUnsold,sbcAfterEnd,holders,holderCount,perPart}, sbcCutPct, totalParts, filleuls, approvedBy, approvedAt, paidAt, undeliverable, blockedReason, createdAt }`,
 status `computing | computed (waits for an admin) | approved | paying | blocked | paid`.

@@ -130,6 +130,15 @@ export const getBuyers = async (userIds: string[]): Promise<InvestBuyer[]> => {
     }
 };
 
+/** Names for the admin lists: a convenience, so empty when user-service does not answer. */
+export const memberNames = async (ids: unknown[]): Promise<Map<string, string>> => {
+    try {
+        return new Map((await getBuyers([...new Set(ids.filter(Boolean).map(String))])).map((u) => [u._id, u.name]));
+    } catch {
+        return new Map();
+    }
+};
+
 export const getBuyer = async (userId: string): Promise<InvestBuyer | null> => (await getBuyers([userId]))[0] ?? null;
 
 /** Creates (or finds, on a retry) the SBC account of an investment account. */

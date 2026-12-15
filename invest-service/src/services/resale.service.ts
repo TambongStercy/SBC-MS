@@ -7,7 +7,7 @@ import { AppError } from '../lib/errors';
 import { childLogger } from '../lib/logger';
 import { oid } from './accounts.service';
 import { audit, SYSTEM } from './audit';
-import { getBuyer, isRefusal, openFinanceCase, pushMember, verifyMemberCode, walletCredits, walletSpend, walletSpendRefund } from './clients';
+import { getBuyer, isRefusal, memberNames, openFinanceCase, pushMember, verifyMemberCode, walletCredits, walletSpend, walletSpendRefund } from './clients';
 import { costOf, tradeEvents } from './earnings.service';
 import { round2 } from './money';
 import { assertBuyer, ensureHolding } from './purchase.service';
@@ -365,9 +365,9 @@ export const adminTrades = async (q: Record<string, any>) => {
     if (['pending', 'paid', 'completed', 'failed'].includes(q.status)) filter.status = q.status;
     if (q.before && Types.ObjectId.isValid(String(q.before))) filter._id = { $lt: new Types.ObjectId(String(q.before)) };
     const rows = await InvestTrade.find(filter).sort({ _id: -1 }).limit(50).lean();
-    const acc = await accountsOf(rows.map((r) => r.accountId));
+    const [acc, names] = await Promise.all([accountsOf(rows.map((r) => r.accountId)), memberNames(rows.flatMap((r) => [r.sellerId, r.buyerId]))]);
     return {
-        trades: rows.map((t) => ({ _id: String(t._id), accountId: String(t.accountId), accountName: acc.get(String(t.accountId))?.name ?? null, sellerId: String(t.sellerId), buyerId: String(t.buyerId), parts: t.parts, pricePerPart: t.pricePerPart, amount: t.amount, fee: t.fee, status: t.status, failure: t.failure ?? null, createdAt: t.createdAt, completedAt: t.completedAt ?? null })),
+        trades: rows.map((t) => ({ _id: String(t._id), accountId: String(t.accountId), accountName: acc.get(String(t.accountId))?.name ?? null, sellerId: String(t.sellerId), sellerName: names.get(String(t.sellerId)) ?? null, buyerId: String(t.buyerId), buyerName: names.get(String(t.buyerId)) ?? null, parts: t.parts, pricePerPart: t.pricePerPart, amount: t.amount, fee: t.fee, status: t.status, failure: t.failure ?? null, createdAt: t.createdAt, completedAt: t.completedAt ?? null })),
         next: rows.length === 50 ? String(rows[49]._id) : null,
     };
 };
@@ -376,6 +376,6 @@ export const adminListings = async (q: Record<string, any>) => {
     const filter: Record<string, unknown> = { status: ['open', 'sold', 'cancelled'].includes(q.status) ? q.status : 'open' };
     if (q.accountId) filter.accountId = oid(q.accountId);
     const rows = await InvestListing.find(filter).sort({ _id: -1 }).limit(100).lean();
-    const acc = await accountsOf(rows.map((r) => r.accountId));
-    return { listings: rows.map((l) => ({ ...presentListing(l, { accountName: acc.get(String(l.accountId))?.name, unitPrice: acc.get(String(l.accountId))?.unitPrice }), sellerId: String(l.sellerId) })) };
+    const [acc, names] = await Promise.all([accountsOf(rows.map((r) => r.accountId)), memberNames(rows.map((r) => r.sellerId))]);
+    return { listings: rows.map((l) => ({ ...presentListing(l, { accountName: acc.get(String(l.accountId))?.name, unitPrice: acc.get(String(l.accountId))?.unitPrice }), sellerId: String(l.sellerId), sellerName: names.get(String(l.sellerId)) ?? null })) };
 };

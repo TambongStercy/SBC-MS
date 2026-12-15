@@ -5,10 +5,11 @@ import {
 } from '../database/models';
 import { adminDetail, oid } from './accounts.service';
 import { lastChecks } from './checks.service';
-import { filleulStats } from './clients';
+import { filleulStats, memberNames } from './clients';
 import { openDistribution, presentDistribution } from './distribution.service';
 import { monthlyCommissions, pendingTotals } from './earnings.service';
 import { round2 } from './money';
+import { TO_LOOK_AT } from './purchase.service';
 
 /** The module's home: the money in and out, and what waits for an admin. */
 export const overview = async () => {
@@ -21,7 +22,7 @@ export const overview = async () => {
         InvestCloseRefund.aggregate([{ $match: { status: { $in: ['prepared', 'approved'] } } }, { $group: { _id: '$accountId', amount: { $sum: '$amount' }, n: { $sum: 1 } } }]),
         InvestTrade.aggregate([{ $match: { status: 'completed' } }, { $group: { _id: null, amount: { $sum: '$amount' }, fees: { $sum: '$fee' }, n: { $sum: 1 } } }]),
         InvestListing.countDocuments({ status: 'open' }),
-        InvestPurchase.countDocuments({ $or: [{ flags: { $ne: [] } }, { 'refund.claimedAt': { $exists: true }, status: { $ne: PurchaseStatus.REFUNDED } }] }),
+        InvestPurchase.countDocuments({ $or: TO_LOOK_AT }),
     ]);
     const name = (id: unknown) => accounts.find((a) => String(a._id) === String(id))?.name ?? null;
     return {
@@ -66,5 +67,6 @@ export const auditTrail = async (q: Record<string, any>) => {
     if (q.scope === 'admin') filter['actor.role'] = 'admin';
     if (q.before && Types.ObjectId.isValid(String(q.before))) filter._id = { $lt: new Types.ObjectId(String(q.before)) };
     const rows = await InvestAudit.find(filter).sort({ _id: -1 }).limit(50).lean();
-    return { entries: rows, next: rows.length === 50 ? String(rows[49]._id) : null };
+    const names = await memberNames(rows.map((r) => r.actor?.userId));
+    return { entries: rows.map((r) => ({ ...r, actor: { ...r.actor, name: names.get(String(r.actor?.userId)) ?? null } })), next: rows.length === 50 ? String(rows[49]._id) : null };
 };

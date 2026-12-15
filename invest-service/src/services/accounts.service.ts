@@ -3,7 +3,7 @@ import { AccountStatus, IInvestAccount, InvestAccount, InvestHolding, InvestPurc
 import { AppError } from '../lib/errors';
 import { childLogger } from '../lib/logger';
 import { Actor, audit } from './audit';
-import { createAccountUser, getBuyers } from './clients';
+import { createAccountUser, memberNames } from './clients';
 
 const log = childLogger('Accounts');
 
@@ -12,10 +12,17 @@ export const oid = (v: unknown, what = 'Compte') => {
     return new Types.ObjectId(String(v));
 };
 
+/** Field names as the admin form shows them. */
+const LABEL: Record<string, string> = {
+    totalParts: 'Nombre de parts', unitPrice: 'Prix d’une part', maxPartsPerPurchase: 'Maximum de parts par achat', sbcCutPct: 'Part de SBC (%)', durationMonths: 'Durée en mois',
+};
+const STATUS_LABEL: Record<string, string> = { draft: 'en préparation', selling: 'en vente', paused: 'en pause', active: 'vente terminée', closing: 'en cours de fermeture', closed: 'fermé' };
+export const badStatus = (status: string) => new AppError(`Impossible : ce compte est « ${STATUS_LABEL[status] ?? status} ».`, 409, 'BAD_STATUS');
+
 const int = (v: unknown, name: string, min: number, max: number, d?: number): number => {
     if ((v === undefined || v === null || v === '') && d !== undefined) return d;
     const n = Number(v);
-    if (!Number.isInteger(n) || n < min || n > max) throw new AppError(`${name} : nombre entier entre ${min} et ${max}.`, 400, 'BAD_REQUEST', { field: name });
+    if (!Number.isInteger(n) || n < min || n > max) throw new AppError(`${LABEL[name] ?? name} : un nombre entier entre ${min.toLocaleString('fr-FR')} et ${max.toLocaleString('fr-FR')}.`, 400, 'BAD_REQUEST', { field: name });
     return n;
 };
 
@@ -232,7 +239,7 @@ export const changeStatus = async (actor: Actor, id: string, move: string, body:
     if (!t) throw new AppError('Action inconnue.', 404, 'NOT_FOUND');
     const a = await InvestAccount.findById(oid(id));
     if (!a) throw new AppError('Compte introuvable.', 404, 'NOT_FOUND');
-    if (!t.from.includes(a.status)) throw new AppError(`Impossible depuis l’état « ${a.status} ».`, 409, 'BAD_STATUS');
+    if (!t.from.includes(a.status)) throw badStatus(a.status);
     if (move === 'open') {
         if (!a.userId) throw new AppError('Le compte SBC n’existe pas encore : relancez sa création.', 409, 'NOT_PROVISIONED');
         if (!a.infoSheet) throw new AppError('Écrivez la fiche d’information avant d’ouvrir la vente.', 409, 'INFO_SHEET_MISSING');
@@ -281,11 +288,7 @@ export const adminHolders = async (id: string, q: Record<string, any>) => {
         InvestHolding.find({ accountId, parts: { $gt: 0 } }).sort({ parts: -1, _id: 1 }).skip((page - 1) * limit).limit(limit).lean(),
         InvestHolding.countDocuments({ accountId, parts: { $gt: 0 } }),
     ]);
-    let names = new Map<string, string>();
-    try {
-        const users = await getBuyers(rows.map((r) => String(r.userId)));
-        names = new Map(users.map((u) => [u._id, u.name]));
-    } catch { /* names are a convenience */ }
+    const names = await memberNames(rows.map((r) => r.userId));
     return {
         total, page, limit,
         holders: rows.map((r) => ({ userId: String(r.userId), name: names.get(String(r.userId)) ?? null, parts: r.parts, reservedParts: r.reservedParts, firstPaidAt: r.firstPaidAt ?? null })),
