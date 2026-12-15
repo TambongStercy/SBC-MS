@@ -108,7 +108,7 @@ export function AccountFields({ draft, errors, fields, locked, onChange, disable
 export function AccountSummary({ draft }: { draft: AccountDraft }) {
     const s = summaryOf(draft);
     const months = parseNumber(draft.durationMonths);
-    const none = <span className="text-fg-subtle">À compléter</span>;
+    const none = <span className="whitespace-nowrap text-fg-subtle">À compléter</span>;
     return (
         <Panel aria-live="polite">
             <PanelHeader title="Résumé" description="Calculé avec ce que vous tapez." />

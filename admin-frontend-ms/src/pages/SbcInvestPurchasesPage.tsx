@@ -14,7 +14,7 @@ export default function SbcInvestPurchasesPage() {
         <div className="space-y-4">
             <div>
                 <BackLink to="/sbc-invest">SBC Invest</BackLink>
-                <PageHeader className="mb-0 mt-2" title="Achats de parts" description="Les achats de tous les comptes. La liste s’ouvre sur ceux à regarder." />
+                <PageHeader className="mt-2" title="Achats de parts" description="Les achats de tous les comptes. La liste s’ouvre sur ceux à regarder." />
             </div>
             <Notice tone="info">
                 Un achat est à regarder quand le montant reçu n’est pas celui du prix, ou quand son remboursement n’est pas encore confirmé. Dans ce second cas, le service réessaie tout seul.

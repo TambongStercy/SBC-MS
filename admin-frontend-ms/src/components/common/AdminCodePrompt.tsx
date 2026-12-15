@@ -41,7 +41,7 @@ export default function AdminCodePrompt() {
         >
           <form id="admin-code-form" onSubmit={submit} className="flex flex-col gap-3">
             <p className="text-sm text-muted-foreground">
-              Cette opération envoie de l’argent. Entrez le code de votre application d’authentification :
+              Cette opération est protégée. Entrez le code de votre application d’authentification :
               il reste valable 10 minutes pour vos autres opérations.
             </p>
             {pending.error && <p role="alert" className="text-sm text-danger">{pending.error}</p>}

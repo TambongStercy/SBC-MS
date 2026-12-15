@@ -118,7 +118,7 @@ function AccountView({ id }: { id: string }) {
             <div>
                 {back}
                 <PageHeader
-                    className="mb-0 mt-2"
+                    className="mt-2"
                     title={<span className="flex flex-wrap items-center gap-3">{a.name}<StatusBadge status={a.status} map={ACCOUNT_STATUS} /></span>}
                     description={description}
                     actions={editable ? (

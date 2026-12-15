@@ -106,7 +106,6 @@ export default function SbcInvestPage() {
     return (
         <div className="space-y-6">
             <PageHeader
-                className="mb-0"
                 title="SBC Invest"
                 description="Des comptes SBC divisés en parts : les membres achètent des parts et se partagent les commissions."
                 actions={<Can module="invest" write><Button asChild variant="primary" size="lg" className="w-full sm:w-auto"><Link to="/sbc-invest/nouveau"><HugeiconsIcon icon={PlusSignIcon} size={16} aria-hidden="true" />Créer un compte</Link></Button></Can>}
