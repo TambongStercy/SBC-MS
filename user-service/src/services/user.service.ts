@@ -1,3 +1,4 @@
+import { assertNoInvestStake } from './invest-wallet.service';
 import { pushNewFilleul } from './push-notify';
 import { convertBalance } from './wallet-conversion.service';
 import { InsufficientAvailableBalanceError } from '../database/repositories/user.repository';
@@ -975,6 +976,7 @@ export class UserService {
      */
     async softDeleteUser(userId: string | Types.ObjectId, reason?: string): Promise<boolean> {
         try {
+            await assertNoInvestStake(userId);
             await userRepository.softDeleteById(userId, reason);
             return true;
         } catch (error) {

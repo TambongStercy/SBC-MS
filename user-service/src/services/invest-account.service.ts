@@ -92,6 +92,8 @@ export interface InvestBuyer {
     unavailable: boolean;
     /** Money frozen by support: cannot buy either. */
     frozen: boolean;
+    /** Manages SBC Invest (super admin, or staff with the module in write): never a buyer, sees too much. */
+    managesInvest: boolean;
     /** An SBC Invest account itself: never a buyer. */
     investAccount: boolean;
     createdAt?: Date;
@@ -101,13 +103,14 @@ export interface InvestBuyer {
 export const investBuyers = async (userIds: string[]): Promise<InvestBuyer[]> => {
     const ids = [...new Set(userIds)].filter((id) => Types.ObjectId.isValid(id)).slice(0, 200).map((id) => new Types.ObjectId(id));
     if (ids.length === 0) return [];
-    const users = await UserModel.find({ _id: { $in: ids } }).select('name country deleted blocked ban frozen investAccount createdAt').lean();
+    const users = await UserModel.find({ _id: { $in: ids } }).select('name country deleted blocked ban frozen investAccount createdAt role adminPermissions').lean();
     return users.map((u: any) => ({
         _id: String(u._id),
         name: u.name,
         country: u.country ? String(u.country).toUpperCase() : undefined,
         unavailable: Boolean(u.deleted || u.blocked || u.ban?.at),
         frozen: Boolean(u.frozen?.at),
+        managesInvest: u.role === 'admin' || (u.role === 'staff' && (u.adminPermissions?.invest ?? (u.adminPermissions as any)?.get?.('invest')) === 'write'),
         investAccount: Boolean(u.investAccount?.accountId),
         createdAt: u.createdAt,
     }));

@@ -37,7 +37,7 @@ async function main() {
     const concurrency = Math.min(arg('concurrency', 5), 20);
     const includeZero = process.argv.includes('--include-zero');
     const only = process.argv.find(x => x.startsWith('--balances='))?.split('=')[1]?.split(',').map(b => b.trim().toUpperCase());
-    if (only && !only.every(isWalletCurrency)) throw new Error('--balances: XAF, USD, ACTIVATION, ADVERTISING, EVENT_ORGANIZER, SBC_LIVE');
+    if (only && !only.every(isWalletCurrency)) throw new Error('--balances: XAF, USD, ACTIVATION, ADVERTISING, EVENT_ORGANIZER, SBC_LIVE, INVEST');
     await connectDB();
     if (apply && !blnkEnabled()) throw new Error('BLNK_URL / BLNK_API_KEY are not set');
     const done = new Set((await BlnkBalanceModel.find({ openingPosted: true }, { userId: 1, currency: 1 }).lean()).map((r: any) => `${r.userId}:${r.currency}`));

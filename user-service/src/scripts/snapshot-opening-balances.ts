@@ -2,8 +2,8 @@
  * Opening balances for the wallet ledger (walletopeningbalances).
  *
  * Records, once per {user, balance}, the balance at the moment it is read, for
- * the six journalled balances (WALLET_FIELDS: XAF, USD, and since 2026-11-23
- * ACTIVATION, ADVERTISING, EVENT_ORGANIZER, SBC_LIVE);
+ * the seven journalled balances (WALLET_FIELDS: XAF, USD, and since 2026-11-23
+ * ACTIVATION, ADVERTISING, EVENT_ORGANIZER, SBC_LIVE, and since 2026-12-15 INVEST);
  * the nightly ledger check (jobs/ledger-check.job.ts) then expects
  *   opening + Σ movements applied after snapshotAt = current balance.
  *
@@ -19,7 +19,7 @@
  * DRY RUN by default: prints counts and totals, writes nothing.
  *   npx ts-node --transpile-only src/scripts/snapshot-opening-balances.ts
  *   npx ts-node --transpile-only src/scripts/snapshot-opening-balances.ts --apply
- *   … --balances=ACTIVATION,ADVERTISING   (only these; default: all six)
+ *   … --balances=ACTIVATION,ADVERTISING   (only these; default: all seven)
  * Uses config.mongodb.uri (MONGODB_URI_* of the environment it runs in), or
  * SNAPSHOT_MONGO_URI when set.
  */

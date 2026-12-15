@@ -228,6 +228,7 @@ export interface IUser extends Document {
     // from `balance` for accounting; only exit is the transfer-to-main flow, same
     // pattern as advertisingBalance — the withdrawal path stays untouched.
     eventOrganizerBalance: number;
+    investBalance: number; // SBC Invest wallet (revenue of the member's parts); on an investment account's SBC user, the pot waiting to be shared
     sbcLiveBalance: number; // Creator earnings from SBC Live (75% of paid-live revenue after 25% SBC commission)
     // Crypto wallet information
     cryptoWalletAddress?: string;
@@ -401,6 +402,7 @@ const UserSchema = new Schema<IUser>(
         activationBalance: { type: Number, default: 0, required: true }, // For sponsoring referral activations (BEAC compliance)
         advertisingBalance: { type: Number, default: 0, required: true, min: 0 },
         eventOrganizerBalance: { type: Number, default: 0, required: true, min: 0 }, // SBC Event organizer earnings. Mongoose default handles backfill.
+        investBalance: { type: Number, default: 0, min: 0 }, // SBC Invest wallet (ledger balance INVEST; services/invest-wallet.service.ts)
         sbcLiveBalance: { type: Number, default: 0, required: true }, // Creator earnings from SBC Live (75% split after 25% SBC commission). Mongoose default handles backfill — no migration script needed.
         // Crypto wallet information
         cryptoWalletAddress: { 

@@ -43,7 +43,7 @@ const log = logger.getLogger('Dormancy');
  * opens one too (watchHolds).
  */
 
-export const BALANCE_FIELDS = ['balance', 'usdBalance', 'activationBalance', 'advertisingBalance', 'eventOrganizerBalance', 'sbcLiveBalance'] as const;
+export const BALANCE_FIELDS = ['balance', 'usdBalance', 'activationBalance', 'advertisingBalance', 'eventOrganizerBalance', 'sbcLiveBalance', 'investBalance'] as const;
 export type BalanceField = typeof BALANCE_FIELDS[number];
 export const DORMANT_SET: DormancyStatus[] = ['inactive', 'dormant', 'long_dormant'];
 const CONTACT_REASONS = ['email_change', 'phone_change', 'momo_change', 'crypto_change'];
@@ -105,7 +105,7 @@ export function balancesOf(u: any): Record<BalanceField, number> {
 
 /** Everything the account holds, in XAF (USD at the configured rate). */
 export function heldXafOf(b: Record<BalanceField, number>, xafPerUsd: number): number {
-    return round2(b.balance + b.activationBalance + b.advertisingBalance + b.eventOrganizerBalance + b.sbcLiveBalance + b.usdBalance * xafPerUsd);
+    return round2(b.balance + b.activationBalance + b.advertisingBalance + b.eventOrganizerBalance + b.sbcLiveBalance + b.investBalance + b.usdBalance * xafPerUsd);
 }
 
 export const sizeBucket = (xaf: number) => SIZE_BUCKETS.find(s => xaf < s.max)!.key;
@@ -135,13 +135,14 @@ type Tot = { count: number; xaf: number; usd: number; xafEq: number };
 const tot = (): Tot => ({ count: 0, xaf: 0, usd: 0, xafEq: 0 });
 function add(t: Tot, b: Record<BalanceField, number>, xafEq: number) {
     t.count += 1;
-    t.xaf += b.balance + b.activationBalance + b.advertisingBalance + b.eventOrganizerBalance + b.sbcLiveBalance;
+    t.xaf += b.balance + b.activationBalance + b.advertisingBalance + b.eventOrganizerBalance + b.sbcLiveBalance + b.investBalance;
     t.usd += b.usdBalance;
     t.xafEq += xafEq;
 }
 const roundTot = (t: Tot): Tot => ({ count: t.count, xaf: round2(t.xaf), usd: round2(t.usd), xafEq: round2(t.xafEq) });
 
-const MONEY_FILTER = { $or: BALANCE_FIELDS.map(f => ({ [f]: { $gt: 0 } })) };
+// SBC Invest accounts are SBC's own, nobody signs in to them: never dormant.
+const MONEY_FILTER = { 'investAccount.accountId': { $exists: false }, $or: BALANCE_FIELDS.map(f => ({ [f]: { $gt: 0 } })) };
 const PASS_FIELDS = ['_id', 'country', 'createdAt', 'lastActiveAt', 'lastLoginAt', 'ipLastUpdated', 'frozen', 'dormancy', ...BALANCE_FIELDS].join(' ') + ' +token';
 
 export interface PassResult { runId: string; day: string; accounts: number; dormant: number; ms: number; checkOk: boolean }

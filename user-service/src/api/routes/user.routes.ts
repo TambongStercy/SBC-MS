@@ -26,6 +26,7 @@ import { isWalletCurrency } from '../../database/models/wallet-movement.model';
 import { BanError, bannedBody, isBanned, unbanAccount, withdrawalBanCheck } from '../../services/account-ban.service';
 import { getImpactInvitations, getImpactMembers } from '../controllers/impact.controller';
 import { createInvestAccountUser, InvestAccountError, investBuyers } from '../../services/invest-account.service';
+import * as investWalletApi from '../../services/invest-wallet.service';
 
 const router = Router();
 const log = logger.getLogger('UserRoutes'); // Create logger instance
@@ -71,7 +72,7 @@ serviceRouter.get('/:userId/withdrawal-lock', (req, res) => userController.getWi
 // Security plan Phase 2: A (users.balance), B (opening + movements), C (Blnk) for the withdrawal pre-check.
 serviceRouter.get('/:userId/ledger-check', async (req, res) => {
     if (!/^[a-f0-9]{24}$/i.test(req.params.userId)) { res.status(400).json({ success: false, message: 'userId is invalid.' }); return; }
-    // XAF (default), USD, or one of the extra balances: ACTIVATION, ADVERTISING, EVENT_ORGANIZER, SBC_LIVE.
+    // XAF (default), USD, or one of the extra balances: ACTIVATION, ADVERTISING, EVENT_ORGANIZER, SBC_LIVE, INVEST.
     const q = String(req.query.currency || 'XAF').toUpperCase();
     if (!isWalletCurrency(q)) { res.status(400).json({ success: false, message: 'currency is invalid.' }); return; }
     const currency = q;
@@ -225,6 +226,28 @@ serviceRouter.post('/invest/buyers', async (req: Request, res: Response) => {
         res.status(500).json({ success: false, message: 'Failed to load members.' });
     }
 });
+
+// SBC Invest, the money side (services/invest-wallet.service.ts): the account's commissions, its pot, members' Invest wallets.
+const investRoute = (fn: (b: any) => Promise<unknown>) => async (req: Request, res: Response) => {
+    try {
+        res.json({ success: true, data: await fn({ ...(req.body ?? {}), ...req.query, ...req.params }) });
+    } catch (err: any) {
+        if (err instanceof InvestAccountError) { res.status(err.statusCode).json({ success: false, code: err.code, message: err.message }); return; }
+        logger.getLogger('InvestWallet').error(`${req.path} failed: ${err?.message ?? err}`);
+        res.status(500).json({ success: false, message: 'Opération impossible.' });
+    }
+};
+serviceRouter.post('/invest/commissions', investRoute(investWalletApi.investCommissions));
+serviceRouter.post('/invest/commission-totals', investRoute((b) => investWalletApi.investCommissionTotals(b.userId)));
+serviceRouter.post('/invest/filleuls', investRoute(investWalletApi.investFilleuls));
+serviceRouter.post('/invest/sweep', investRoute(investWalletApi.investSweep));
+serviceRouter.post('/invest/pot-debit', investRoute(investWalletApi.investPotDebit));
+serviceRouter.post('/invest/wallet/credits', investRoute(investWalletApi.investCreditBatch));
+serviceRouter.post('/invest/wallet/spend', investRoute(investWalletApi.investSpend));
+serviceRouter.post('/invest/wallet/spend-refund', investRoute(investWalletApi.investSpendRefund));
+serviceRouter.post('/invest/wallet/to-main', investRoute(investWalletApi.investToMain));
+serviceRouter.get('/invest/wallet/:userId', investRoute((b) => investWalletApi.investWallet(b.userId)));
+serviceRouter.get('/invest/wallet/:userId/movements', investRoute(investWalletApi.investWalletMovements));
 
 // Internal route to search user IDs by name/email/phone
 serviceRouter.get('/search-ids', (req, res, next) => userController.findUserIdsBySearchTerm(req, res, next));
