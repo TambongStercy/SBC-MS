@@ -24,9 +24,9 @@ const regionNames = (() => { try { return new Intl.DisplayNames(['fr'], { type: 
 const country = (c: string | null | undefined) => (c ? `${regionNames?.of(c) ?? c} (${c})` : '—');
 const REASON_MIN = 20;
 
-/** The six journalled balances (A vs B per balance since 2026-11-23). */
+/** The seven journalled balances (A vs B per balance since 2026-11-23). */
 const BALANCE_LABEL: Record<string, string> = {
-  XAF: 'Principal', USD: 'USD', ACTIVATION: 'Activation', ADVERTISING: 'Publicité', EVENT_ORGANIZER: 'Événements', SBC_LIVE: 'SBC Live',
+  XAF: 'Principal', USD: 'USD', ACTIVATION: 'Activation', ADVERTISING: 'Publicité', EVENT_ORGANIZER: 'Événements', SBC_LIVE: 'SBC Live', INVEST: 'SBC Invest',
 };
 const moneyOf = (c: string) => (c === 'USD' ? 'USD' : 'XAF');
 

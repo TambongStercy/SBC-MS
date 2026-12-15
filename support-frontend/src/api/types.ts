@@ -102,7 +102,7 @@ export interface SupportMember {
   /** Money frozen by support (withdrawals and transfers suspended). */
   frozen?: { at: string; reason: string | null } | null;
   /** Balance A (account) against B (opening + movements), per currency; finance readers only. */
-  /** XAF, USD and (2026-11-23) ACTIVATION, ADVERTISING, EVENT_ORGANIZER, SBC_LIVE. */
+  /** XAF, USD and (2026-11-23) ACTIVATION, ADVERTISING, EVENT_ORGANIZER, SBC_LIVE; (2026-12) INVEST. */
   ledger?: { currency: string; actual: number; expected: number; matches: boolean }[] | null;
   momoNumber?: string | null;
   momoOperator?: string | null;
@@ -110,6 +110,17 @@ export interface SupportMember {
   ban?: MemberBan | null;
   banHistory?: { at: string | null; reason: string | null; liftedAt: string | null; liftedBy: string | null; liftReason: string | null }[];
 }
+
+/** SBC Invest on the member card (finance readers). */
+export type InvestCard = { available: false } | {
+  available: true;
+  totals: { wallet: number | null; parts: number; reservedParts: number; invested: number; received: number };
+  holdings: { accountId: string; accountName: string | null; parts: number; reservedParts: number; listedParts: number; received: number; since: string | null }[];
+  purchases: { _id: string; accountName: string | null; parts: number; amount: number; method: string; status: string; paymentSessionId: string | null; providerStatus: string | null; flags: string[]; refund: { reason: string; at: string | null } | null; createdAt: string }[];
+  payouts: { accountName: string | null; parts: number; amount: number; status: string; at: string }[];
+  trades: { _id: string; accountName: string | null; side: 'buy' | 'sell'; parts: number; amount: number; status: string; failure: string | null; createdAt: string }[];
+  listings: { _id: string; accountName: string | null; available: number; pricePerPart: number }[];
+};
 
 export interface MemberBan {
   at: string;

@@ -20,6 +20,7 @@ import { formatDate, formatDateTime, formatMoney, formatRelative } from '../../l
 import { MemberSecurityPanel } from './MemberSecurityPanel';
 import { MemberBanBanner } from './MemberBanBanner';
 import { MemberSessionsPanel } from './MemberSessionsPanel';
+import { MemberInvestPanel } from './MemberInvestPanel';
 import { MemberRiskPanel } from './MemberRiskPanel';
 
 /** A member's record (masked per role), with payments, withdrawals and tickets. */
@@ -108,6 +109,7 @@ export default function MemberDetailPage() {
 
       <div className="mt-4"><MemberSecurityPanel member={m} /></div>
       {perms.has('risk.read') && <div className="mt-4"><MemberRiskPanel memberId={m._id} /></div>}
+      {perms.has('finance.read') && <MemberInvestPanel memberId={m._id} />}
       {perms.has('replay.read') && <div className="mt-4"><MemberSessionsPanel memberId={m._id} /></div>}
 
       <Tabs defaultValue="payins" className="mt-6">
