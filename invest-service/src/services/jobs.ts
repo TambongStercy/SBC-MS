@@ -10,7 +10,7 @@ import { prepareMonthly, resumeDistributions } from './distribution.service';
 import { repairEvents, syncAll } from './earnings.service';
 import { runLifecycle } from './lifecycle.service';
 import { closeAndRelease, debitPurchase, debitRefusal, refundMoney, SETTLEMENT_LEASE_MS, settlePurchase, undoDebit } from './purchase.service';
-import { sweepResale } from './resale.service';
+import { listedIs, sweepResale } from './resale.service';
 
 const log = childLogger('Jobs');
 const OWNER = `${process.pid}-${randomUUID().slice(0, 8)}`;
@@ -244,7 +244,7 @@ const recountHoldings = async (accountId: Types.ObjectId): Promise<number> => {
         off++;
         const last = Math.max(e?.lastMove ? new Date(e.lastMove).getTime() : 0, new Date(h.updatedAt ?? 0).getTime());
         if (Date.now() - last > 3 * 60_000) {
-            await InvestHolding.updateOne({ _id: h._id, parts: h.parts, reservedParts: h.reservedParts, listedParts: h.listedParts ?? 0 }, { $set: { parts, reservedParts: reserved, listedParts: onSale } });
+            await InvestHolding.updateOne({ _id: h._id, parts: h.parts, reservedParts: h.reservedParts, listedParts: listedIs(h.listedParts ?? 0) }, { $set: { parts, reservedParts: reserved, listedParts: onSale } });
         }
     }
     return off;

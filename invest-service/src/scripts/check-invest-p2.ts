@@ -318,8 +318,10 @@ async function main() {
     config.resale.holdDays = 0;
     check('price bounds', (await list(m1, 1, 99)).data.code === 'BAD_PRICE' && (await list(m1, 1, 3001)).data.code === 'BAD_PRICE');
     check('a wrong code lists nothing', (await list(m1, 1, 1200, { authCode: '000000' })).status === 400);
+    // Bought before the resale existed: the holding has no `listedParts` field at all.
+    await M.InvestHolding.collection.updateOne({ accountId: new mongoose.Types.ObjectId(A.id), userId: new mongoose.Types.ObjectId(m1) }, { $unset: { listedParts: 1 } });
     const both = await Promise.all([list(m1, 3, 1200), list(m1, 3, 1200)]);
-    check('the same parts are never listed twice', both.filter((x) => x.status === 201).length === 1 && (await hold(A.id, m1)).listedParts === 3, both.map((x) => x.status));
+    check('parts bought before the resale existed can be listed; the same parts are never listed twice', both.filter((x) => x.status === 201).length === 1 && (await hold(A.id, m1)).listedParts === 3, both.map((x) => x.status));
     const L = both.find((x) => x.status === 201)!.data.data;
     const mk = (await api.get('/market', as(b1))).data.data.listings;
     check('the market hides who sells', mk.length === 1 && !JSON.stringify(mk).includes(m1));

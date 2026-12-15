@@ -78,6 +78,9 @@ export const sellable = async (accountId: Types.ObjectId, userId: Types.ObjectId
     };
 };
 
+/** Matches a holding's listed count; a missing field counts as 0. */
+export const listedIs = (n: number) => (n ? n : { $in: [0, null] as any[] });
+
 export const createListing = async (userId: string, body: Record<string, any>) => {
     const key = String(body?.idempotencyKey ?? '').trim();
     if (!KEY.test(key)) throw new AppError('Clé de requête invalide.', 400, 'BAD_REQUEST');
@@ -112,8 +115,9 @@ export const createListing = async (userId: string, body: Record<string, any>) =
         return presentListing((await InvestListing.findOne({ sellerId: uid, idempotencyKey: key }))!, { mine: true });
     }
     // On the listed count read above: two offers at once cannot both take the same parts.
+    // Parts bought before the resale existed have no `listedParts` at all: that is 0.
     const h = await InvestHolding.updateOne(
-        { accountId: a._id, userId: uid, listedParts: s.listed, $expr: { $gte: [{ $subtract: ['$parts', '$listedParts'] }, parts] }, holds: { $ne: l._id } },
+        { accountId: a._id, userId: uid, listedParts: listedIs(s.listed), $expr: { $gte: [{ $subtract: ['$parts', { $ifNull: ['$listedParts', 0] }] }, parts] }, holds: { $ne: l._id } },
         { $inc: { listedParts: parts }, $push: { holds: l._id } },
     );
     if (h.modifiedCount !== 1) {
