@@ -174,7 +174,7 @@ async function main() {
     check('allowlist: a member not listed is refused', r.status === 423);
     config.sales.mode = 'on';
     r = await api.get('/api/invest/accounts', as(tok(M1)));
-    check('member list shows the account without its referral code', r.status === 200 && r.data.data.accounts.length === 1 && r.data.data.accounts[0].referralCode === undefined && r.data.data.salesOpen === true);
+    check('member list shows the account without its referral code', r.status === 200 && r.data.data.accounts.length === 1 && r.data.data.accounts[0].referralCode === undefined && r.data.data.salesOpen === true && r.data.data.holder === false);
 
     // ---------- balance purchase ----------
     r = await buy(M1, A1, { parts: 3, method: 'balance' });

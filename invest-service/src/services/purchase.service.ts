@@ -445,7 +445,9 @@ export const cancelPurchase = async (userId: string, id: string) => {
 export const listForMembers = async (userId: string) => {
     const rows = await InvestAccount.find({ status: { $in: [AccountStatus.SELLING, AccountStatus.PAUSED, AccountStatus.ACTIVE] } })
         .sort({ openedAt: -1 }).limit(50).lean();
-    return { salesOpen: salesOpenFor(userId), accounts: rows.map((a) => presentPublic(a as IInvestAccount)) };
+    // Holders keep the menu entry of the app once the sales stop.
+    const holder = !!(await InvestHolding.exists({ userId: new Types.ObjectId(userId), parts: { $gt: 0 } }));
+    return { salesOpen: salesOpenFor(userId), holder, accounts: rows.map((a) => presentPublic(a as IInvestAccount)) };
 };
 
 /** What one part earned at each distribution already paid (facts, never a promise). */

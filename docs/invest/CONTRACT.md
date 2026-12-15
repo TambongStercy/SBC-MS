@@ -14,7 +14,7 @@ From `selling`, `paused` or `active`, the account goes to `closing` at `endsAt` 
 | Route | Notes |
 |---|---|
 | `GET /me/summary` | `{ wallet, mainBalance, totals:{parts,accounts,invested,received}, open:{sales,transfers,resale}, minTransfer }` |
-| `GET /accounts` | `{ salesOpen, accounts:[Account] }` (selling, paused, active) |
+| `GET /accounts` | `{ salesOpen, holder, accounts:[Account] }` (selling, paused, active); `holder`: the member has parts |
 | `GET /accounts/:id` | `{ salesOpen, account: Account + infoSheet{version,text,updatedAt}, history:[{from,to,perPart,commissions}], mine:{parts,reservedParts,listedParts,received,canStillBuy} }` |
 | `POST /accounts/:id/purchases` | `{ parts, method:'balance'\|'mobile_money'\|'invest_wallet', infoSheetVersion, idempotencyKey, authCode? }` → 201 `{ purchase, sessionId }`. `sessionId` (Mobile Money): open the payment page. `authCode` for `balance` and `invest_wallet`. |
 | `GET /me/holdings` | `[{ accountId, accountName, status, parts, reservedParts, listedParts, sharePct, invested, received, firstPaidAt, endsAt }]` |
