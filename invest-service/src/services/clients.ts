@@ -13,6 +13,7 @@ const make = (baseURL: string, timeout = 10_000): AxiosInstance => axios.create(
 const payment = make(config.services.payment);
 const user = make(config.services.user);
 const notification = make(config.services.notification, 5_000);
+const support = config.services.support ? make(config.services.support, 5_000) : null;
 
 const UNREACHABLE = (what: string) => new AppError(`${what} est momentanément indisponible. Réessayez dans un instant.`, 503, 'SERVICE_UNAVAILABLE');
 
@@ -94,7 +95,7 @@ export const refundBalanceSpend = async (args: { userId: string; reference: stri
     }
 };
 
-/** Credits the member's SBC balance (refund of a Mobile Money purchase), once per reference. */
+/** Credits the member's SBC balance (refund of a Mobile Money purchase, early closure), once per reference. */
 export const creditBalance = async (args: { userId: string; amount: number; description: string; reference: string; accountId: string }) => {
     try {
         const { data } = await payment.post('/internal/deposit', {
@@ -115,7 +116,7 @@ export const creditBalance = async (args: { userId: string; amount: number; desc
 // ---------------- user-service ----------------
 
 export interface InvestBuyer {
-    _id: string; name: string; country?: string; unavailable: boolean; frozen: boolean; investAccount: boolean; createdAt?: string;
+    _id: string; name: string; country?: string; unavailable: boolean; frozen: boolean; investAccount: boolean; managesInvest?: boolean; createdAt?: string;
 }
 
 export const getBuyers = async (userIds: string[]): Promise<InvestBuyer[]> => {
@@ -144,10 +145,57 @@ export const createAccountUser = async (args: { accountId: string; name: string;
     }
 };
 
-/** The member's authenticator-app code (user-service keeps its refusals: 400, 403 AUTHENTICATOR_REQUIRED, 429). */
-export const verifyMemberCode = async (userId: string, code: string) => {
+export interface CommissionRow { id: string; reference: string; kind: 'commission' | 'reversal'; currency: 'XAF' | 'USD'; amount: number; at: string }
+
+/** A refusal of user-service's Invest routes keeps its status and code; no answer = outcome unknown (retry with the same reference). */
+const investCall = async <T>(path: string, body: unknown, timeout = 15_000): Promise<T> => {
     try {
-        const { data } = await user.post(`/users/internal/${encodeURIComponent(userId)}/authenticator/verify`, { code, action: 'invest_purchase' }, { timeout: 8_000 });
+        const { data } = await user.post(`/users/internal/invest${path}`, body, { timeout });
+        return data.data as T;
+    } catch (err: any) {
+        const status = err?.response?.status;
+        if (status && status < 500) throw new AppError(err.response?.data?.message || 'Opération refusée.', status, err.response?.data?.code || 'REFUSED');
+        log.error({ path, message: err?.message, status }, 'user-service invest call failed');
+        throw UNREACHABLE('Le portefeuille Invest');
+    }
+};
+const investGet = async <T>(path: string, params?: Record<string, unknown>): Promise<T> => {
+    try {
+        const { data } = await user.get(`/users/internal/invest${path}`, { params });
+        return data.data as T;
+    } catch (err: any) {
+        const status = err?.response?.status;
+        if (status && status < 500) throw new AppError(err.response?.data?.message || 'Lecture refusée.', status, err.response?.data?.code || 'REFUSED');
+        throw UNREACHABLE('Le portefeuille Invest');
+    }
+};
+
+/** Is this refusal final (the money did not and will not move under this reference)? */
+export const isRefusal = (err: unknown): err is AppError =>
+    err instanceof AppError && err.statusCode < 500 && err.code !== 'LEDGER_PENDING';
+
+export const commissionRows = (b: { userId: string; since?: string; afterAt?: string; afterId?: string; limit?: number }) => investCall<CommissionRow[]>('/commissions', b, 30_000);
+export interface CommissionTotals {
+    xaf: { credits: { n: number; total: number }; debits: { n: number; total: number } };
+    usd: { credits: { n: number; total: number }; debits: { n: number; total: number } };
+    balance: number; usdBalance: number; pot: number;
+}
+export const commissionTotals = (userId: string) => investCall<CommissionTotals>('/commission-totals', { userId });
+export const filleulStats = (b: { userId: string; from: string; to: string }) => investCall<{ signups: number; activated: number }>('/filleuls', b);
+export const sweepCommissions = (b: { userId: string; currency: 'XAF' | 'USD'; amount: number; reference: string }) => investCall<{ alreadyApplied: boolean; xaf: number }>('/sweep', b);
+export const potDebit = (b: { userId: string; amount: number; reference: string; source: 'invest-sbc-share' | 'invest-dividends'; description: string }) => investCall<{ alreadyApplied: boolean }>('/pot-debit', b);
+export const walletCredits = (b: { items: { userId: string; amount: number; reference: string }[]; source: 'invest-dividends' | 'invest-sale' | 'invest-refund'; description: string }) =>
+    investCall<{ results: { reference: string; ok: boolean; alreadyApplied?: boolean; code?: string }[] }>('/wallet/credits', b, 60_000);
+export const walletSpend = (b: { userId: string; amount: number; reference: string; description: string }) => investCall<{ alreadyApplied: boolean }>('/wallet/spend', b);
+export const walletSpendRefund = (b: { userId: string; reference: string; description: string }) => investCall<{ refunded: boolean; amount: number }>('/wallet/spend-refund', b);
+export const walletToMain = (b: { userId: string; amount: number; reference: string }) => investCall<{ alreadyApplied: boolean; balance: number; investBalance: number }>('/wallet/to-main', b);
+export const walletOf = (userId: string) => investGet<{ investBalance: number; balance: number }>(`/wallet/${encodeURIComponent(userId)}`);
+export const walletMovements = (userId: string, q: { before?: string; limit?: number }) => investGet<{ movements: any[]; next: string | null }>(`/wallet/${encodeURIComponent(userId)}/movements`, q);
+
+/** The member's authenticator-app code (user-service keeps its refusals: 400, 403 AUTHENTICATOR_REQUIRED, 429). */
+export const verifyMemberCode = async (userId: string, code: string, action = 'invest_purchase') => {
+    try {
+        const { data } = await user.post(`/users/internal/${encodeURIComponent(userId)}/authenticator/verify`, { code, action }, { timeout: 8_000 });
         if (!data?.success || !data?.data?.ok) throw new AppError(data?.message || 'Code refusé.', 400, 'AUTH_CODE_INVALID');
     } catch (err: any) {
         if (err instanceof AppError) throw err;
@@ -174,10 +222,38 @@ export const adminStepUp = async (input: { userId: string; sid: string; code?: s
 // ---------------- notification-service ----------------
 
 /** Push only, best effort: never fails the caller. */
-export const pushMember = async (userId: string, title: string, body: string, tag: string) => {
+export const pushMember = async (userId: string, title: string, body: string, tag: string, url = '/invest') => {
     try {
-        await notification.post('/notifications/push/internal/send', { userId, category: 'money', title, body, url: '/invest', tag });
+        await notification.post('/notifications/push/internal/send', { userId, category: 'invest', title, body, url, tag });
     } catch (err: any) {
         log.warn({ message: err?.message }, 'push failed');
+    }
+};
+
+/** The same push to many members (a distribution paid): batches of 200, best effort, no amounts. */
+export const pushMembers = async (userIds: string[], title: string, body: string, tag: string, url = '/invest') => {
+    for (let i = 0; i < userIds.length; i += 200) {
+        try {
+            await notification.post('/notifications/push/internal/send', { userIds: userIds.slice(i, i + 200), category: 'invest', title, body, url, tag }, { timeout: 30_000 });
+        } catch (err: any) {
+            log.warn({ message: err?.message }, 'push batch failed');
+        }
+    }
+};
+
+// ---------------- support-service ----------------
+
+/**
+ * A case for the finance team (« Finance », type ledger_mismatch), one per dedupKey. Best
+ * effort: the check that found the problem runs again and says it again.
+ */
+export const openFinanceCase = async (c: { dedupKey: string; severity: 'warning' | 'critical'; summary: string; userId?: string | null; amount?: number; details?: Record<string, unknown> }) => {
+    if (!support) { log.error({ dedupKey: c.dedupKey, summary: c.summary }, 'finance case (SUPPORT_SERVICE_URL not set)'); return; }
+    try {
+        await support.post('/support/internal/cases', {
+            type: 'ledger_mismatch', dedupKey: c.dedupKey, severity: c.severity, summary: c.summary, subject: { userId: c.userId ?? undefined }, amount: c.amount, details: c.details,
+        });
+    } catch (err: any) {
+        log.error({ dedupKey: c.dedupKey, message: err?.message }, 'finance case not sent');
     }
 };

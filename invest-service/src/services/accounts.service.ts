@@ -36,6 +36,16 @@ const text = (v: unknown, name: string, min: number, max: number) => {
 export const available = (a: Pick<IInvestAccount, 'totalParts' | 'soldParts' | 'reservedParts'>) =>
     Math.max(0, a.totalParts - a.soldParts - a.reservedParts);
 
+/** End date: the months counted from the opening. */
+export const endDate = (openedAt: Date, months: number) => {
+    const d = new Date(openedAt);
+    const day = d.getUTCDate();
+    d.setUTCDate(1);
+    d.setUTCMonth(d.getUTCMonth() + months);
+    d.setUTCDate(Math.min(day, new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate()));
+    return d;
+};
+
 /** What the admin sees of an account. */
 export const presentAdmin = (a: IInvestAccount) => ({
     _id: String(a._id),
@@ -58,6 +68,10 @@ export const presentAdmin = (a: IInvestAccount) => ({
     infoSheet: a.infoSheet ? { version: a.infoSheet.version, text: a.infoSheet.text, updatedAt: a.infoSheet.updatedAt } : null,
     openedAt: a.openedAt ?? null,
     saleClosedAt: a.saleClosedAt ?? null,
+    endsAt: a.endsAt ?? null,
+    closing: a.closing ?? null,
+    syncedAt: a.syncedAt ?? null,
+    payoutsBlocked: a.payoutsBlocked?.at ? a.payoutsBlocked : null,
     createdAt: a.createdAt,
     updatedAt: a.updatedAt,
 });
@@ -80,6 +94,7 @@ export const presentPublic = (a: IInvestAccount, withSheet = false) => ({
     infoSheetVersion: a.infoSheet?.version ?? null,
     ...(withSheet ? { infoSheet: a.infoSheet ? { version: a.infoSheet.version, text: a.infoSheet.text, updatedAt: a.infoSheet.updatedAt } : null } : {}),
     openedAt: a.openedAt ?? null,
+    endsAt: a.endsAt ?? null,
 });
 
 // ---------------- admin: create, edit, sale states ----------------
@@ -155,7 +170,7 @@ export const provisionAccount = async (actor: Actor, id: string, body: Record<st
 export const updateAccount = async (actor: Actor, id: string, body: Record<string, any>) => {
     const a = await InvestAccount.findById(oid(id));
     if (!a) throw new AppError('Compte introuvable.', 404, 'NOT_FOUND');
-    if (a.status === AccountStatus.CLOSED) throw new AppError('Compte fermé.', 409, 'ACCOUNT_CLOSED');
+    if (a.status === AccountStatus.CLOSED || a.status === AccountStatus.CLOSING) throw new AppError('Compte fermé.', 409, 'ACCOUNT_CLOSED');
     const before = presentAdmin(a);
     const set: Record<string, unknown> = {};
     const frozen = ['totalParts', 'unitPrice', 'maxSharePct', 'sbcCutPct', 'durationMonths', 'name'];
@@ -193,7 +208,7 @@ export const setInfoSheet = async (actor: Actor, id: string, body: Record<string
     const sheet = text(body?.text, 'text', 200, 30_000);
     const a = await InvestAccount.findById(oid(id));
     if (!a) throw new AppError('Compte introuvable.', 404, 'NOT_FOUND');
-    if (a.status === AccountStatus.CLOSED) throw new AppError('Compte fermé.', 409, 'ACCOUNT_CLOSED');
+    if (a.status === AccountStatus.CLOSED || a.status === AccountStatus.CLOSING) throw new AppError('Compte fermé.', 409, 'ACCOUNT_CLOSED');
     const version = (a.infoSheet?.version ?? 0) + 1;
     const updated = await InvestAccount.findOneAndUpdate(
         { _id: a._id, 'infoSheet.version': a.infoSheet?.version ?? { $exists: false } },
@@ -228,7 +243,7 @@ export const changeStatus = async (actor: Actor, id: string, move: string, body:
     }
     const now = new Date();
     const set: Record<string, unknown> = { status: t.to };
-    if (move === 'open') set.openedAt = now;
+    if (move === 'open') { set.openedAt = now; set.endsAt = endDate(now, a.durationMonths); }
     if (move === 'close-sale') set.saleClosedAt = now;
     const updated = await InvestAccount.findOneAndUpdate({ _id: a._id, status: a.status }, { $set: set }, { new: true });
     if (!updated) throw new AppError('Le compte a changé entre-temps. Rechargez la page.', 409, 'CONFLICT');

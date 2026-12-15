@@ -24,9 +24,14 @@ const api = (name: string, d: string) => {
 };
 
 export type SalesMode = 'off' | 'allowlist' | 'on';
-const salesMode = (): SalesMode => {
-    const v = String(process.env.INVEST_SALES_MODE || 'off').trim().toLowerCase();
+const modeOf = (name: string): SalesMode => {
+    const v = String(process.env[name] || 'off').trim().toLowerCase();
     return v === 'on' || v === 'allowlist' ? v : 'off';
+};
+export type PayoutMode = 'off' | 'manual' | 'auto';
+const payoutMode = (): PayoutMode => {
+    const v = String(process.env.INVEST_PAYOUT_MODE || 'manual').trim().toLowerCase();
+    return v === 'off' || v === 'auto' ? v : 'manual';
 };
 
 const port = num('PORT', 3014);
@@ -43,6 +48,8 @@ export const config = {
         user: api('USER_SERVICE_URL', 'http://localhost:3001'),
         payment: api('PAYMENT_SERVICE_URL', 'http://localhost:3003'),
         notification: api('NOTIFICATION_SERVICE_URL', 'http://localhost:3002'),
+        /** Cases for finance when the sums do not add up. Empty: logged only. */
+        support: process.env.SUPPORT_SERVICE_URL ? api('SUPPORT_SERVICE_URL', '') : '',
     },
     /**
      * Kill switch for every sale (nothing else stops): `off` (default) = nobody buys;
@@ -50,8 +57,28 @@ export const config = {
      * `on` = every member. Stays `off` on prod until the legal opinion and Rufus's go.
      */
     sales: {
-        mode: salesMode(),
+        mode: modeOf('INVEST_SALES_MODE'),
         allowlist: new Set((process.env.INVEST_SALES_ALLOWLIST || '').split(',').map((s) => s.trim()).filter(Boolean)),
+    },
+    /**
+     * Sharing the commissions: `off` = nothing prepared nor paid; `manual` (default) = prepared on
+     * the 1st of the month (or on demand), paid only after an admin approves; `auto` = paid at once.
+     */
+    payoutMode: payoutMode(),
+    /** A commission is shared this many days after it arrived (support may still take it back meanwhile). */
+    maturityDays: Math.max(0, num('INVEST_MATURITY_DAYS', 7)),
+    /** Invest wallet → SBC balance. */
+    transfersOpen: flag('INVEST_TRANSFERS_OPEN', true),
+    minTransfer: Math.max(1, Math.floor(num('INVEST_MIN_TRANSFER', 100))),
+    /** Resale between members: off (default) | allowlist (the sales one) | on. */
+    resale: {
+        mode: modeOf('INVEST_RESALE_MODE'),
+        /** Parts are kept this long before they can be resold. */
+        holdDays: Math.max(0, num('INVEST_RESALE_HOLD_DAYS', 90)),
+        feePct: Math.min(50, Math.max(0, num('INVEST_RESALE_FEE_PCT', 2))),
+        /** Price bounds, percent of the part's original price. */
+        minPct: Math.max(1, num('INVEST_RESALE_MIN_PCT', 10)),
+        maxPct: Math.max(1, num('INVEST_RESALE_MAX_PCT', 300)),
     },
     /** Parts stay reserved this long while the member pays. */
     reservationMinutes: Math.max(5, num('INVEST_RESERVATION_MINUTES', 30)),

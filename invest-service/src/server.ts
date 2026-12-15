@@ -5,7 +5,7 @@ import { connectDB } from './lib/db';
 import { childLogger } from './lib/logger';
 import { routes } from './api/routes';
 import { startJobs, stopJobs } from './services/jobs';
-import { InvestAccount, InvestHolding, InvestPurchase } from './database/models';
+import { buildIndexes } from './database/models';
 import { httpMetrics, metricsHandler } from './utils/metrics';
 
 const log = childLogger('Server');
@@ -30,7 +30,7 @@ export function createApp() {
 async function main() {
     await connectDB();
     // The unique indexes are what keep purchases and holdings single: build them before serving.
-    await Promise.all([InvestAccount.syncIndexes(), InvestHolding.syncIndexes(), InvestPurchase.syncIndexes()]);
+    await buildIndexes();
     const server = createApp().listen(config.port, () => log.info({ port: config.port, salesMode: config.sales.mode }, 'invest-service listening'));
     startJobs();
 

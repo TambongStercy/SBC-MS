@@ -2,7 +2,7 @@ import { createHmac } from 'crypto';
 import { Types } from 'mongoose';
 import { config } from '../config';
 import {
-    AccountStatus, IInvestAccount, IInvestPurchase, InvestAccount, InvestHolding, InvestPurchase, PayMethod, PurchaseStatus,
+    AccountStatus, DistributionStatus, IInvestAccount, IInvestPurchase, InvestAccount, InvestDistribution, InvestHolding, InvestPurchase, PayMethod, PurchaseStatus,
 } from '../database/models';
 import { AppError } from '../lib/errors';
 import { childLogger } from '../lib/logger';
@@ -10,8 +10,9 @@ import { available, oid, presentPublic } from './accounts.service';
 import { Actor, audit, SYSTEM } from './audit';
 import {
     creditBalance, getBuyer, getIntentState, InsufficientBalanceError, openPurchaseIntent, pushMember, refundBalanceSpend,
-    spendFromBalance, verifyMemberCode,
+    isRefusal, spendFromBalance, verifyMemberCode, walletSpend, walletSpendRefund,
 } from './clients';
+import { costOf, purchaseEvent } from './earnings.service';
 
 const log = childLogger('Purchases');
 
@@ -50,11 +51,11 @@ const assertSalesOpen = (userId: string) => {
 
 // ---------------- reservation counters ----------------
 
-const ensureHolding = async (accountId: Types.ObjectId, userId: Types.ObjectId) => {
+export const ensureHolding = async (accountId: Types.ObjectId, userId: Types.ObjectId) => {
     try {
         await InvestHolding.updateOne(
             { accountId, userId },
-            { $setOnInsert: { parts: 0, reservedParts: 0, applied: [], firstPaidAt: null } },
+            { $setOnInsert: { parts: 0, reservedParts: 0, listedParts: 0, applied: [], holds: [], firstPaidAt: null } },
             { upsert: true },
         );
     } catch (err: any) {
@@ -125,6 +126,19 @@ const reserve = async (p: IInvestPurchase, a: IInvestAccount) => {
     await InvestPurchase.updateOne({ _id: p._id }, { $set: { 'reservation.account': true } });
 };
 
+// ---------------- who may buy ----------------
+
+/** First purchase or resale: the member's account, their country, and no one who manages SBC Invest. */
+export const assertBuyer = async (userId: string, a: IInvestAccount) => {
+    const buyer = await getBuyer(userId);
+    if (!buyer || buyer.unavailable || buyer.investAccount) throw new AppError('Ce compte ne peut pas acheter de parts.', 403, 'ACCOUNT_UNAVAILABLE');
+    if (buyer.managesInvest) throw new AppError('Les comptes qui gèrent SBC Invest ne peuvent pas acheter de parts.', 403, 'STAFF_CANNOT_BUY');
+    if (buyer.frozen) throw new AppError('Votre compte est en cours de vérification : achat impossible pour le moment. Contactez le support depuis « Aide ».', 403, 'ACCOUNT_FROZEN');
+    if (a.allowedCountries.length && !(buyer.country && a.allowedCountries.includes(buyer.country))) {
+        throw new AppError('SBC Invest n’est pas proposé dans votre pays.', 403, 'COUNTRY_NOT_ALLOWED');
+    }
+};
+
 // ---------------- start a purchase ----------------
 
 /**
@@ -147,25 +161,20 @@ export const startPurchase = async (userId: string, accountIdRaw: string, body: 
     assertSalesOpen(userId);
     const a = await InvestAccount.findById(accountId);
     if (!a) throw new AppError('Compte introuvable.', 404, 'NOT_FOUND');
-    if (a.status !== AccountStatus.SELLING) throw new AppError('La vente de ce compte n’est pas ouverte.', 409, 'SALE_NOT_OPEN');
+    if (a.status !== AccountStatus.SELLING || (a.endsAt && a.endsAt <= new Date())) throw new AppError('La vente de ce compte n’est pas ouverte.', 409, 'SALE_NOT_OPEN');
     if (a.userId && a.userId.equals(uid)) throw new AppError('Ce compte ne peut pas acheter ses propres parts.', 403, 'FORBIDDEN');
 
     const parts = Number(body?.parts);
     if (!Number.isInteger(parts) || parts < 1 || parts > a.maxPartsPerPurchase) {
         throw new AppError(`Choisissez entre 1 et ${fmt(a.maxPartsPerPurchase)} parts.`, 400, 'BAD_PARTS');
     }
-    const method = body?.method === PayMethod.BALANCE ? PayMethod.BALANCE : body?.method === PayMethod.MOBILE_MONEY ? PayMethod.MOBILE_MONEY : null;
+    const method = Object.values(PayMethod).find((m) => m === body?.method) ?? null;
     if (!method) throw new AppError('Moyen de paiement inconnu.', 400, 'BAD_METHOD');
     if (!a.infoSheet || Number(body?.infoSheetVersion) !== a.infoSheet.version) {
         throw new AppError('La fiche d’information a changé : lisez-la et acceptez-la à nouveau.', 409, 'INFO_SHEET_CHANGED', { version: a.infoSheet?.version ?? null });
     }
 
-    const buyer = await getBuyer(userId);
-    if (!buyer || buyer.unavailable || buyer.investAccount) throw new AppError('Ce compte ne peut pas acheter de parts.', 403, 'ACCOUNT_UNAVAILABLE');
-    if (buyer.frozen) throw new AppError('Votre compte est en cours de vérification : achat impossible pour le moment. Contactez le support depuis « Aide ».', 403, 'ACCOUNT_FROZEN');
-    if (a.allowedCountries.length && !(buyer.country && a.allowedCountries.includes(buyer.country))) {
-        throw new AppError('SBC Invest n’est pas proposé dans votre pays.', 403, 'COUNTRY_NOT_ALLOWED');
-    }
+    await assertBuyer(userId, a);
     const recent = await InvestPurchase.countDocuments({ userId: uid, createdAt: { $gt: new Date(Date.now() - 3_600_000) } });
     if (recent >= config.purchasesPerHour) throw new AppError('Trop d’achats en une heure. Réessayez plus tard.', 429, 'PURCHASE_LIMIT');
     const waiting = await InvestPurchase.findOne({ accountId, userId: uid, status: PurchaseStatus.PENDING });
@@ -174,7 +183,7 @@ export const startPurchase = async (userId: string, accountIdRaw: string, body: 
     if (waiting) throw new AppError('Un achat de ce compte attend déjà votre paiement.', 409, 'PURCHASE_PENDING', { purchaseId: String(waiting._id) });
 
     // The code is checked before anything is reserved (it is used once).
-    if (method === PayMethod.BALANCE && config.balanceNeedsCode) {
+    if (method !== PayMethod.MOBILE_MONEY && config.balanceNeedsCode) {
         const code = String(body?.authCode ?? '').trim();
         if (!code) throw new AppError('Entrez le code de votre application d’authentification.', 403, 'AUTHENTICATOR_CODE_REQUIRED');
         try {
@@ -226,26 +235,41 @@ export const startPurchase = async (userId: string, accountIdRaw: string, body: 
     return { purchase: presentPurchase(after, a.name), sessionId: null };
 };
 
+/** The debit of a purchase paid from the SBC balance or the Invest wallet: once per reference. */
+export const debitPurchase = async (p: IInvestPurchase, accountName: string) => {
+    const reference = p.balanceRef ?? `invest-purchase:${p._id}`;
+    const base = { userId: String(p.userId), amount: p.amount, reference, description: `SBC Invest : ${partsLabel(p.parts)} de ${accountName}` };
+    if (p.method === PayMethod.INVEST_WALLET) return walletSpend(base);
+    return spendFromBalance({ ...base, metadata: { investPurchaseId: String(p._id), investAccountId: String(p.accountId) } });
+};
+/** Gives back whatever that debit took (nothing if it never happened). */
+export const undoDebit = (p: IInvestPurchase, description: string) => {
+    const q = { userId: String(p.userId), reference: p.balanceRef ?? `invest-purchase:${p._id}`, description };
+    return p.method === PayMethod.INVEST_WALLET ? walletSpendRefund(q) : refundBalanceSpend(q);
+};
+/** The debit was refused for good: null = outcome unknown. */
+export const debitRefusal = (p: IInvestPurchase, err: unknown): AppError | null => {
+    if (err instanceof InsufficientBalanceError) return err;
+    return p.method === PayMethod.INVEST_WALLET && isRefusal(err) ? err : null;
+};
+
 /**
- * Debits the SBC balance (exactly once per reference), then settles. Too little money → FAILED,
- * parts released. Unknown outcome (payment-service unreachable) → stays PENDING; the sweeper asks
- * again with the same reference, or gives back whatever was taken.
+ * Debits the SBC balance or the Invest wallet (exactly once per reference), then settles. Too
+ * little money → FAILED, parts released. Unknown outcome (service unreachable) → stays PENDING;
+ * the sweeper asks again with the same reference, or gives back whatever was taken.
  */
 const payFromBalance = async (p: IInvestPurchase, accountName: string): Promise<IInvestPurchase> => {
     const reference = p.balanceRef ?? `invest-purchase:${p._id}`;
     await InvestPurchase.updateOne({ _id: p._id }, { $set: { balanceRef: reference, balanceAttemptAt: new Date() } });
     try {
-        await spendFromBalance({
-            userId: String(p.userId), amount: p.amount, reference,
-            description: `SBC Invest : ${partsLabel(p.parts)} de ${accountName}`,
-            metadata: { investPurchaseId: String(p._id), investAccountId: String(p.accountId) },
-        });
+        await debitPurchase(p, accountName);
     } catch (err) {
-        if (err instanceof InsufficientBalanceError) {
-            await closeAndRelease(p._id, PurchaseStatus.FAILED, 'INSUFFICIENT_BALANCE');
-            throw err;
+        const refused = debitRefusal(p, err);
+        if (refused) {
+            await closeAndRelease(p._id, PurchaseStatus.FAILED, refused.code ?? 'REFUSED');
+            throw refused;
         }
-        log.warn({ purchaseId: String(p._id), message: (err as Error).message }, 'balance payment outcome unknown: the sweeper will retry');
+        log.warn({ purchaseId: String(p._id), message: (err as Error).message }, 'payment outcome unknown: the sweeper will retry');
         return (await InvestPurchase.findById(p._id))!;
     }
     await settlePurchase({ purchaseId: p._id, status: 'SUCCEEDED', verifiedAmount: p.amount });
@@ -344,7 +368,9 @@ export const settlePurchase = async (q: { purchaseId?: Types.ObjectId | string; 
     if (!claimed) return { handled: true, alreadyProcessed: true };
 
     const a = await InvestAccount.findById(claimed.accountId);
-    const held = claimed.status === PurchaseStatus.PENDING && !claimed.reservation?.releasedAt && claimed.reservation?.holding && claimed.reservation?.account;
+    // Account closed meanwhile: refunded even within the reservation (its last revenue is being shared).
+    const over = !a || a.status === AccountStatus.CLOSING || a.status === AccountStatus.CLOSED;
+    const held = !over && claimed.status === PurchaseStatus.PENDING && !claimed.reservation?.releasedAt && claimed.reservation?.holding && claimed.reservation?.account;
     if (held) {
         await creditReserved(claimed);
     } else {
@@ -368,6 +394,7 @@ export const settlePurchase = async (q: { purchaseId?: Types.ObjectId | string; 
     );
     await InvestHolding.updateOne({ accountId: claimed.accountId, userId: claimed.userId, firstPaidAt: null }, { $set: { firstPaidAt: now } });
     if (done) {
+        await purchaseEvent(done);
         await audit({ actor: SYSTEM, action: 'purchase.paid', accountId: claimed.accountId, purchaseId: claimed._id, after: { parts: claimed.parts, amount: claimed.amount, late: !held } });
         await pushMember(String(claimed.userId), 'SBC Invest : parts achetées',
             `Vos ${partsLabel(claimed.parts)} de ${a?.name ?? 'SBC Invest'} sont à vous.`, `invest-paid-${claimed._id}`);
@@ -387,8 +414,8 @@ export const refundMoney = async (p: IInvestPurchase, reason: string): Promise<b
     );
     const description = `SBC Invest : remboursement de ${partsLabel(p.parts)}`;
     try {
-        if (p.method === PayMethod.BALANCE) {
-            await refundBalanceSpend({ userId: String(p.userId), reference: p.balanceRef ?? `invest-purchase:${p._id}`, description });
+        if (p.method !== PayMethod.MOBILE_MONEY) {
+            await undoDebit(p, description);
         } else {
             await creditBalance({ userId: String(p.userId), amount: p.amount, description, reference, accountId: String(p.accountId) });
         }
@@ -398,7 +425,7 @@ export const refundMoney = async (p: IInvestPurchase, reason: string): Promise<b
         return false;
     }
     await InvestPurchase.updateOne({ _id: p._id }, { $set: { status: PurchaseStatus.REFUNDED, settledAt: new Date(), 'refund.at': new Date(), 'refund.uncertain': false } });
-    await pushMember(String(p.userId), 'SBC Invest : remboursement', `${fmt(p.amount)} F vous sont rendus sur votre solde SBC : ${reason}.`, `invest-refund-${p._id}`);
+    await pushMember(String(p.userId), 'SBC Invest : remboursement', `${fmt(p.amount)} F vous sont rendus sur ${p.method === PayMethod.INVEST_WALLET ? 'votre portefeuille Invest' : 'votre solde SBC'} : ${reason}.`, `invest-refund-${p._id}`);
     return true;
 };
 
@@ -407,7 +434,7 @@ export const cancelPurchase = async (userId: string, id: string) => {
     const p = await InvestPurchase.findOne({ _id: oid(id, 'Achat'), userId: new Types.ObjectId(userId) });
     if (!p) throw new AppError('Achat introuvable.', 404, 'NOT_FOUND');
     if (p.status !== PurchaseStatus.PENDING) return presentPurchase(p);
-    if (p.method !== PayMethod.MOBILE_MONEY) throw new AppError('Un paiement par solde ne s’annule pas : il est en cours.', 409, 'NOT_CANCELLABLE');
+    if (p.method !== PayMethod.MOBILE_MONEY) throw new AppError('Un paiement depuis votre solde ne s’annule pas : il est en cours.', 409, 'NOT_CANCELLABLE');
     await closeAndRelease(p._id, PurchaseStatus.CANCELLED, 'MEMBER_CANCELLED');
     await audit({ actor: { role: 'member', userId } as Actor, action: 'purchase.cancelled', accountId: p.accountId, purchaseId: p._id });
     return presentPurchase((await InvestPurchase.findById(p._id))!);
@@ -421,15 +448,22 @@ export const listForMembers = async (userId: string) => {
     return { salesOpen: salesOpenFor(userId), accounts: rows.map((a) => presentPublic(a as IInvestAccount)) };
 };
 
+/** What one part earned at each distribution already paid (facts, never a promise). */
+const paidHistory = async (accountId: Types.ObjectId) =>
+    (await InvestDistribution.find({ accountId, status: DistributionStatus.PAID }).sort({ seq: -1 }).limit(12).select('from to totals.perPart totals.commissions').lean())
+        .reverse().map((d) => ({ from: d.from, to: d.to, perPart: d.totals.perPart, commissions: d.totals.commissions }));
+
 export const accountForMember = async (userId: string, id: string) => {
-    const a = await InvestAccount.findOne({ _id: oid(id), status: { $in: [AccountStatus.SELLING, AccountStatus.PAUSED, AccountStatus.ACTIVE] } }).lean();
-    if (!a) throw new AppError('Compte introuvable.', 404, 'NOT_FOUND');
-    const mine = await InvestHolding.findOne({ accountId: a._id, userId: new Types.ObjectId(userId) }).select('parts reservedParts').lean();
+    const a = await InvestAccount.findOne({ _id: oid(id), status: { $ne: AccountStatus.DRAFT } }).lean();
+    const mine = a && await InvestHolding.findOne({ accountId: a._id, userId: new Types.ObjectId(userId) }).select('parts reservedParts listedParts received').lean();
+    // Over: only those who hold parts still see it.
+    if (!a || ([AccountStatus.CLOSING, AccountStatus.CLOSED].includes(a.status) && !mine?.parts)) throw new AppError('Compte introuvable.', 404, 'NOT_FOUND');
     const myParts = mine?.parts ?? 0;
     return {
         salesOpen: salesOpenFor(userId),
         account: presentPublic(a as IInvestAccount, true),
-        mine: { parts: myParts, reservedParts: mine?.reservedParts ?? 0, canStillBuy: Math.max(0, a.maxPartsPerMember - myParts - (mine?.reservedParts ?? 0)) },
+        history: await paidHistory(a._id),
+        mine: { parts: myParts, reservedParts: mine?.reservedParts ?? 0, listedParts: mine?.listedParts ?? 0, received: mine?.received ?? 0, canStillBuy: Math.max(0, a.maxPartsPerMember - myParts - (mine?.reservedParts ?? 0)) },
     };
 };
 
@@ -437,6 +471,7 @@ export const myHoldings = async (userId: string) => {
     const rows = await InvestHolding.find({ userId: new Types.ObjectId(userId), $or: [{ parts: { $gt: 0 } }, { reservedParts: { $gt: 0 } }] }).lean();
     const accounts = rows.length ? await InvestAccount.find({ _id: { $in: rows.map((r) => r.accountId) } }).lean() : [];
     const byId = new Map(accounts.map((a) => [String(a._id), a as IInvestAccount]));
+    const costs = await costOf(new Types.ObjectId(userId));
     return rows.map((r) => {
         const a = byId.get(String(r.accountId));
         return {
@@ -446,7 +481,11 @@ export const myHoldings = async (userId: string) => {
             parts: r.parts,
             reservedParts: r.reservedParts,
             sharePct: a ? Math.round((r.parts / a.totalParts) * 10_000) / 100 : null,
-            invested: a ? r.parts * a.unitPrice : null,
+            /** What the parts held today cost them. */
+            invested: r.parts > 0 ? costs.get(String(r.accountId))?.cost ?? (a ? r.parts * a.unitPrice : 0) : 0,
+            received: r.received ?? 0,
+            listedParts: r.listedParts ?? 0,
+            endsAt: a?.endsAt ?? null,
             firstPaidAt: r.firstPaidAt ?? null,
         };
     });

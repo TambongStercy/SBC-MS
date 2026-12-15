@@ -304,6 +304,9 @@ async function main() {
     await InvestAccount.updateOne({ _id: A2 }, { $set: { soldParts: 7, reservedParts: 0 } });
     await InvestPurchase.updateMany({ accountId: A2 }, { $set: { updatedAt: new Date(Date.now() - 10 * 60_000) } }, { timestamps: false });
     await InvestHolding.updateOne({ accountId: A2, userId: M5 }, { $set: { parts: 9 } });
+    await jobs.recountCounters();
+    check('a holding that just changed is not touched', (await holding(A2, M5))?.parts === 9);
+    await InvestHolding.collection.updateOne({ accountId: new mongoose.Types.ObjectId(A2), userId: new mongoose.Types.ObjectId(M5) }, { $set: { updatedAt: new Date(0) } });
     const off = await jobs.recountCounters();
     a = await acc(A2);
     check('recount repairs counters from the purchases when quiet', off >= 1 && a.soldParts === 2 && a.reservedParts === 18 && (await holding(A2, M5))?.parts === 2, `sold ${a.soldParts} reserved ${a.reservedParts}`);
