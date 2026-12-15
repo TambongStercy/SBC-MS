@@ -2198,6 +2198,51 @@ Impact Challenge (tombola-service `/api/challenges`) is untouched until v2 repla
   callback → 5 votes once; admin refund → +1 000 F deposit; balance purchase and balance refund,
   each one wallet movement under its own reference.
 
+### SBC Invest (invest-service, phase 1, 2026-12-15)
+
+Members buy parts of an SBC account created by the admin; the commissions that account earns
+are shared among the holders (phase 2). Plan (French, for validation): Claude Doc « SBC Invest —
+plan de la fonctionnalité ». **Sales stay off on prod (`INVEST_SALES_MODE=off`) until the legal
+opinion (AMF-UMOA / COSUMAF) and Rufus's go.** Phases: 1 accounts + purchases (this), 2 revenue
+sharing + Invest wallet (7th ledger balance) + reconciliation, 3 member app, 4 admin UI + support
++ notifications, 5 resale.
+- **Service:** `invest-service`, pm2 `invest-service` 3014 / `invest-preprod` 6014, DB `sbc_invest`
+  / `sbc_invest_preprod`, health `/health`. Gateway `/api/invest/*` (`INVEST_SERVICE_URL`), admin
+  routes `/api/invest/admin/*` = module `invest`; `/api/invest/internal/*` is refused at the
+  gateway (payment-service calls the process directly).
+- **The SBC account** (user-service `services/invest-account.service.ts`, internal
+  `POST /users/internal/invest/accounts`, idempotent per investment account): no parrain, its own
+  referral code (the admin may choose it), `.invalid` email, `000…` phone, random password,
+  `users.investAccount`. Sign-in and reset codes refused; withdrawals and transfers refused on
+  every path, admin included (lock reason `invest_account`, payment-service answers 403).
+  Buyers are read through `POST /users/internal/invest/buyers` (own projection).
+- **Purchase:** the member accepts the current information sheet version, picks parts and pays by
+  SBC balance (authenticator code, `invest_purchase` action) or Mobile Money (intent
+  `paymentType: INVEST_PARTS`, callback to `SELF_BASE_URL/api/invest/internal/payment-confirmation`,
+  success believed only from `/internal/intents/:id`). Parts are reserved for
+  `INVEST_RESERVATION_MINUTES` (30) by conditional `$inc`s: the member cap (`maxPartsPerMember`,
+  default 5 % of the parts) on the holding, then `soldParts + reservedParts ≤ totalParts` on the
+  account. One waiting purchase per member and account (unique partial index). Balance refs
+  `invest-purchase:<id>`, refunds `invest-refund:<id>`: exactly once each.
+- **Late payments** (after expiry or cancel): turned into parts if the sale is still open and
+  there is room, else refunded to the SBC balance. Jobs (leader lease in `invest_job_locks`):
+  expiry 30 s (asks payment-service first), balance sweeper 1 min (unknown outcome: retry with the
+  same ref within the reservation, else give back), late reconcile 5 min (72 h), refund retries,
+  counter recount 10 min (compare-and-set, only when the account was quiet 3 min;
+  `invest_counter_checks`).
+- **No transactions** (standalone Mongo): reserved → sold moves n in one write (total unchanged), a
+  holding's parts per purchase are added once (`applied: {$ne: id}`), so a crash can only
+  under-sell until the recount.
+- **Admin:** create (draft; SBC account created at once or by `…/provision`), edit (terms frozen
+  once on sale), `PUT …/info-sheet` (new version), `open|pause|resume|close-sale` (admin code;
+  reason for pause/close), holders, purchases. Kill switches: `INVEST_SALES_MODE=off|allowlist|on`
+  (+ `INVEST_SALES_ALLOWLIST`), `INVEST_JOBS_DISABLED`.
+- **First deploy:** the usual new-service traps (deploy script picks it up on the 2nd run,
+  `npm install` by hand, `INVEST_SERVICE_URL` in `gateway-service/.env`), `.env` from
+  `.env.example` (same `SERVICE_SECRET` and `JWT_SECRET` as user-service).
+- Checks: `invest-service/src/scripts/check-invest-p1.ts` (54, real HTTP app + Mongo, stubbed
+  services), `user-service/src/scripts/check-invest-account.ts`, gateway `check-admin-permissions.ts`.
+
 ### SBC Support (support-service, 2026-11-17)
 
 Agent desk + member « Aide » + internal case/view-task intake. Contract:

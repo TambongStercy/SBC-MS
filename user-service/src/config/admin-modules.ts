@@ -32,6 +32,7 @@ export const ADMIN_MODULES = [
     'communication',   // Chat, statuts
     'settings',        // Réglages, formations, stockage, événements communautaires
     'whatsapp',        // Connexion WhatsApp du serveur
+    'invest',          // SBC Invest : comptes, parts, achats
     'staff',           // Équipe et droits : super admin uniquement
 ] as const;
 

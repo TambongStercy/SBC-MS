@@ -12,7 +12,7 @@ export type AdminModule =
     | 'dashboard' | 'members' | 'partners' | 'leaderboard' | 'finance' | 'payments'
     | 'withdrawals' | 'payouts' | 'boutique' | 'tombola' | 'impactChallenge' | 'sbclove'
     | 'ads' | 'adsProofs' | 'events' | 'relance' | 'notifications' | 'communication'
-    | 'settings' | 'whatsapp' | 'staff';
+    | 'settings' | 'whatsapp' | 'invest' | 'staff';
 
 export type AccessLevel = 'read' | 'write';
 
@@ -87,6 +87,8 @@ const RULES: Rule[] = [
     // SBC Impact Challenge v2 lives in event-service, under /api/tickets/impact.
     { pattern: /^\/api\/tickets\/impact\/admin(\/|$)/, module: 'impactChallenge' },
     { pattern: /^\/api\/tickets\/admin(\/|$)/, module: 'events' },
+    // SBC Invest (invest-service).
+    { pattern: /^\/api\/invest\/admin(\/|$)/, module: 'invest' },
 
     // --- settings-service (members still read settings, formations, events and upload files) ---
     { pattern: /^\/api\/settings\/gateway-balances(\/|$)/, module: 'payments' },

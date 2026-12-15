@@ -51,7 +51,7 @@ export interface WithdrawalLock {
     locked: boolean;
     /** ISO date, only when locked. */
     until?: string;
-    reason?: 'email_change' | 'phone_change' | 'momo_change' | 'crypto_change' | 'authenticator_reset' | 'authenticator_setup' | 'account_frozen' | 'dormant_reactivation' | 'account_banned';
+    reason?: 'email_change' | 'phone_change' | 'momo_change' | 'crypto_change' | 'authenticator_reset' | 'authenticator_setup' | 'account_frozen' | 'dormant_reactivation' | 'account_banned' | 'invest_account';
 }
 
 /** user-service account-ban.service withdrawalBanCheck (no-referral rule, 2026-11-23). */

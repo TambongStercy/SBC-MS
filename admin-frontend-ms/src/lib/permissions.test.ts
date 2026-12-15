@@ -140,7 +140,7 @@ describe('homeFor', () => {
 
 describe('module list', () => {
   it('has a label for every module and groups each one exactly once', () => {
-    expect(ADMIN_MODULES).toHaveLength(21);
+    expect(ADMIN_MODULES).toHaveLength(22);
     for (const m of ADMIN_MODULES) expect(MODULE_INFO[m].label).toBeTruthy();
     const grouped = MODULE_GROUPS.flatMap(g => g.modules);
     expect([...grouped].sort()).toEqual([...ADMIN_MODULES].sort());
@@ -148,7 +148,7 @@ describe('module list', () => {
 
   it('never delegates staff', () => {
     expect(DELEGABLE_MODULES).not.toContain('staff');
-    expect(DELEGABLE_MODULES).toHaveLength(20);
+    expect(DELEGABLE_MODULES).toHaveLength(21);
   });
 });
 

@@ -180,6 +180,12 @@ export interface IUser extends Document {
      * moves it into `banHistory`.
      */
     ban?: IAccountBan | null;
+    /**
+     * SBC Invest (invest-service): this account is an investment account whose commissions are
+     * shared among the holders of its parts. Created by invest-service only; it never signs in,
+     * and nothing leaves it by withdrawal or transfer (lock reason `invest_account`).
+     */
+    investAccount?: { accountId: string; createdAt: Date } | null;
     banHistory?: (IAccountBan & { liftedAt: Date; liftedBy: string; liftReason: string })[];
     /** Security plan Phase 1 (signals), only for members who accepted the policy announcing it. */
     geo?: {
@@ -319,6 +325,10 @@ const UserSchema = new Schema<IUser>(
         otpSendLog: { type: [Date], default: undefined },
         withdrawalsLockedUntil: { type: Date },
         withdrawalLockReason: { type: String, enum: ['email_change', 'phone_change', 'momo_change', 'crypto_change', 'authenticator_reset', 'authenticator_setup'] },
+        investAccount: {
+            type: new Schema({ accountId: { type: String, required: true }, createdAt: { type: Date, required: true } }, { _id: false }),
+            default: undefined,
+        },
         frozen: {
             // `by: 'payout_seal'` when frozen automatically by a broken payout seal (services/payout-seal.service.ts).
             type: new Schema({ at: { type: Date, required: true }, reason: { type: String }, approvalId: { type: String }, by: { type: String } }, { _id: false }),
@@ -631,6 +641,9 @@ UserSchema.index(
     { 'dormancy.status': 1, 'dormancy.heldXaf': -1, _id: -1 },
     { name: 'dormancy_list_all', partialFilterExpression: { 'dormancy.status': { $exists: true } } },
 );
+
+// SBC Invest: one user account per investment account, found by its invest-service id.
+UserSchema.index({ 'investAccount.accountId': 1 }, { name: 'invest_account', unique: true, partialFilterExpression: { 'investAccount.accountId': { $exists: true } } });
 
 // Payout seal (utils/payout-seal.ts): every write of the MoMo / crypto destination through this model
 // reseals it; a change made directly in the database is caught before the next withdrawal.

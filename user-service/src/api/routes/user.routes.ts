@@ -25,6 +25,7 @@ import { tripleCheck } from '../../services/blnk/blnk-sync.service';
 import { isWalletCurrency } from '../../database/models/wallet-movement.model';
 import { BanError, bannedBody, isBanned, unbanAccount, withdrawalBanCheck } from '../../services/account-ban.service';
 import { getImpactInvitations, getImpactMembers } from '../controllers/impact.controller';
+import { createInvestAccountUser, InvestAccountError, investBuyers } from '../../services/invest-account.service';
 
 const router = Router();
 const log = logger.getLogger('UserRoutes'); // Create logger instance
@@ -201,6 +202,29 @@ serviceRouter.post('/event-details', (req, res) => userController.getEventDetail
 // SBC Impact Challenge (event-service): qualification counter and candidate profile subset.
 serviceRouter.post('/impact/invitations', getImpactInvitations);
 serviceRouter.post('/impact/members', getImpactMembers);
+
+// SBC Invest (invest-service): the SBC account of an investment account, and who may buy parts.
+serviceRouter.post('/invest/accounts', async (req: Request, res: Response) => {
+    try {
+        const b = req.body ?? {};
+        const data = await createInvestAccountUser({ accountId: b.accountId, name: b.name, referralCode: b.referralCode || undefined });
+        res.status(data.created ? 201 : 200).json({ success: true, data });
+    } catch (err: any) {
+        if (err instanceof InvestAccountError) { res.status(err.statusCode).json({ success: false, code: err.code, message: err.message }); return; }
+        logger.getLogger('InvestAccount').error(`invest account creation failed: ${err?.message ?? err}`);
+        res.status(500).json({ success: false, message: 'Création impossible.' });
+    }
+});
+serviceRouter.post('/invest/buyers', async (req: Request, res: Response) => {
+    try {
+        const ids = req.body?.userIds;
+        if (!Array.isArray(ids)) { res.status(400).json({ success: false, message: 'userIds (array) is required.' }); return; }
+        res.json({ success: true, data: await investBuyers(ids.map(String)) });
+    } catch (err: any) {
+        logger.getLogger('InvestAccount').error(`invest buyers failed: ${err?.message ?? err}`);
+        res.status(500).json({ success: false, message: 'Failed to load members.' });
+    }
+});
 
 // Internal route to search user IDs by name/email/phone
 serviceRouter.get('/search-ids', (req, res, next) => userController.findUserIdsBySearchTerm(req, res, next));
