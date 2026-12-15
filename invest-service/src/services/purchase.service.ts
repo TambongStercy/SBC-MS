@@ -2,7 +2,7 @@ import { createHmac } from 'crypto';
 import { Types } from 'mongoose';
 import { config } from '../config';
 import {
-    AccountStatus, DistributionStatus, IInvestAccount, IInvestPurchase, InvestAccount, InvestDistribution, InvestHolding, InvestPurchase, PayMethod, PurchaseStatus,
+    AccountStatus, DistributionStatus, IInvestAccount, IInvestPurchase, InvestAccount, InvestCloseRefund, InvestDistribution, InvestHolding, InvestPurchase, PayMethod, PurchaseStatus,
 } from '../database/models';
 import { AppError } from '../lib/errors';
 import { childLogger } from '../lib/logger';
@@ -455,17 +455,24 @@ const paidHistory = async (accountId: Types.ObjectId) =>
     (await InvestDistribution.find({ accountId, status: DistributionStatus.PAID }).sort({ seq: -1 }).limit(12).select('from to totals.perPart totals.commissions').lean())
         .reverse().map((d) => ({ from: d.from, to: d.to, perPart: d.totals.perPart, commissions: d.totals.commissions }));
 
+/** Early closure: what the member is given back. The amount is shown once an admin has approved it. */
+const presentCloseRefund = (r: { amount: number; status: string; paidAt?: Date | null }) => {
+    const status = r.status === 'none' ? 'none' : r.status === 'paid' ? 'paid' : 'waiting';
+    return { status, amount: r.status === 'prepared' ? null : r.amount, paidAt: r.paidAt ?? null };
+};
+
 export const accountForMember = async (userId: string, id: string) => {
     const a = await InvestAccount.findOne({ _id: oid(id), status: { $ne: AccountStatus.DRAFT } }).lean();
     const mine = a && await InvestHolding.findOne({ accountId: a._id, userId: new Types.ObjectId(userId) }).select('parts reservedParts listedParts received').lean();
     // Over: only those who hold parts still see it.
     if (!a || ([AccountStatus.CLOSING, AccountStatus.CLOSED].includes(a.status) && !mine?.parts)) throw new AppError('Compte introuvable.', 404, 'NOT_FOUND');
     const myParts = mine?.parts ?? 0;
+    const refund = a.closing?.kind === 'early' ? await InvestCloseRefund.findOne({ accountId: a._id, userId: new Types.ObjectId(userId) }).lean() : null;
     return {
         salesOpen: salesOpenFor(userId),
         account: presentPublic(a as IInvestAccount, true),
         history: await paidHistory(a._id),
-        mine: { parts: myParts, reservedParts: mine?.reservedParts ?? 0, listedParts: mine?.listedParts ?? 0, received: mine?.received ?? 0, canStillBuy: Math.max(0, a.maxPartsPerMember - myParts - (mine?.reservedParts ?? 0)) },
+        mine: { parts: myParts, reservedParts: mine?.reservedParts ?? 0, listedParts: mine?.listedParts ?? 0, received: mine?.received ?? 0, canStillBuy: Math.max(0, a.maxPartsPerMember - myParts - (mine?.reservedParts ?? 0)), closeRefund: refund ? presentCloseRefund(refund) : null },
     };
 };
 
@@ -474,6 +481,8 @@ export const myHoldings = async (userId: string) => {
     const accounts = rows.length ? await InvestAccount.find({ _id: { $in: rows.map((r) => r.accountId) } }).lean() : [];
     const byId = new Map(accounts.map((a) => [String(a._id), a as IInvestAccount]));
     const costs = await costOf(new Types.ObjectId(userId));
+    const refunds = rows.length ? await InvestCloseRefund.find({ userId: new Types.ObjectId(userId), accountId: { $in: rows.map((r) => r.accountId) } }).lean() : [];
+    const refundOf = new Map(refunds.map((r) => [String(r.accountId), presentCloseRefund(r)]));
     return rows.map((r) => {
         const a = byId.get(String(r.accountId));
         return {
@@ -488,6 +497,7 @@ export const myHoldings = async (userId: string) => {
             received: r.received ?? 0,
             listedParts: r.listedParts ?? 0,
             endsAt: a?.endsAt ?? null,
+            closeRefund: refundOf.get(String(r.accountId)) ?? null,
             firstPaidAt: r.firstPaidAt ?? null,
         };
     });

@@ -392,10 +392,16 @@ async function main() {
     check('nothing paid before approval', rf.byStatus.paid === undefined);
     const rm1 = rf.refunds.find((x: any) => x.userId === m1);
     check('nothing for a member already repaid by their revenue', rm1.amount === 0 && rm1.status === 'none', rm1);
+    const seen = async (u: string) => (await api.get(`/accounts/${A.id}`, as(u))).data.data;
+    const openRefund = await seen(win);
+    check('the holder sees an account closed early, its refund waiting without an amount', openRefund.account.endedEarly === true && openRefund.mine.closeRefund.status === 'waiting' && openRefund.mine.closeRefund.amount === null, openRefund.mine.closeRefund);
     const winMain = w(win).XAF;
     await api.post(`/admin/accounts/${A.id}/close-refunds/approve`, code, adminTok); await sleep(200);
     await life.runLifecycle(); await life.runLifecycle();
     check('refunded once on the SBC balance', w(win).XAF === winMain + rWin.amount, `${w(win).XAF - winMain}`);
+    const paidBack = await seen(win), held = (await api.get('/me/holdings', as(win))).data.data.find((h: any) => h.accountId === A.id);
+    check('then its refund paid, on the account and in the holdings', paidBack.mine.closeRefund.status === 'paid' && paidBack.mine.closeRefund.amount === rWin.amount && Boolean(paidBack.mine.closeRefund.paidAt) && held.closeRefund.amount === rWin.amount, paidBack.mine.closeRefund);
+    check('a holder already repaid by the revenue sees there is nothing to refund', (await seen(m1)).mine.closeRefund.status === 'none');
     check('approved only once', (await api.post(`/admin/accounts/${A.id}/close-refunds/approve`, code, adminTok)).status === 409);
     check('account closed', (await M.InvestAccount.findById(A.id).lean()).status === 'closed');
     await okBooks('closed account', A.id);

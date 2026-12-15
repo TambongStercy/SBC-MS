@@ -15,9 +15,9 @@ From `selling`, `paused` or `active`, the account goes to `closing` at `endsAt` 
 |---|---|
 | `GET /me/summary` | `{ wallet, mainBalance, totals:{parts,accounts,invested,received}, open:{sales,transfers,resale}, minTransfer }` |
 | `GET /accounts` | `{ salesOpen, holder, accounts:[Account] }` (selling, paused, active); `holder`: the member has parts |
-| `GET /accounts/:id` | `{ salesOpen, account: Account + infoSheet{version,text,updatedAt}, history:[{from,to,perPart,commissions}], mine:{parts,reservedParts,listedParts,received,canStillBuy} }` |
+| `GET /accounts/:id` | `{ salesOpen, account: Account + infoSheet{version,text,updatedAt}, history:[{from,to,perPart,commissions}], mine:{parts,reservedParts,listedParts,received,canStillBuy,closeRefund} }`. `account.endedEarly`: closed by SBC before its term. `closeRefund` (early closure only, else null): `{ status:'waiting'\|'paid'\|'none', amount, paidAt }`, `amount` null until an admin approves, paid to the SBC balance; `none` = the revenue covered the price |
 | `POST /accounts/:id/purchases` | `{ parts, method:'balance'\|'mobile_money'\|'invest_wallet', infoSheetVersion, idempotencyKey, authCode? }` → 201 `{ purchase, sessionId }`. `sessionId` (Mobile Money): open the payment page. `authCode` for `balance` and `invest_wallet`. |
-| `GET /me/holdings` | `[{ accountId, accountName, status, parts, reservedParts, listedParts, sharePct, invested, received, firstPaidAt, endsAt }]` |
+| `GET /me/holdings` | `[{ accountId, accountName, status, parts, reservedParts, listedParts, sharePct, invested, received, firstPaidAt, endsAt, closeRefund }]` |
 | `GET /me/purchases?before` · `/me/purchases/:id` · `POST /me/purchases/:id/cancel` | Purchase `{ _id, accountId, accountName, parts, unitPrice, amount, method, status, reservedUntil, paymentSessionId, refund, createdAt, settledAt }`, status `pending\|paid\|failed\|cancelled\|expired\|refunded` |
 | `GET /me/wallet/movements?before` | `{ movements:[{ _id, direction:'CREDIT'\|'DEBIT', amount, balanceAfter, kind, label, description, at }], next }` |
 | `POST /me/wallet/transfer` | `{ amount, idempotencyKey }` → `{ amount, wallet, mainBalance }`. Invest wallet → SBC balance. |

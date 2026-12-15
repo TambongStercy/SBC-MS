@@ -102,6 +102,8 @@ export const presentPublic = (a: IInvestAccount, withSheet = false) => ({
     ...(withSheet ? { infoSheet: a.infoSheet ? { version: a.infoSheet.version, text: a.infoSheet.text, updatedAt: a.infoSheet.updatedAt } : null } : {}),
     openedAt: a.openedAt ?? null,
     endsAt: a.endsAt ?? null,
+    /** Closed by SBC before its term. */
+    endedEarly: a.closing?.kind === 'early',
 });
 
 // ---------------- admin: create, edit, sale states ----------------
