@@ -58,6 +58,9 @@ describe('moduleForPath', () => {
     ['/sbc-impact/tombola', 'impactChallenge'],
     ['/sbc-impact/vitrine', 'impactChallenge'],
     ['/sbc-impact/vitrine/6a0000000000000000000002', 'impactChallenge'],
+    ['/sbc-invest', 'invest'],
+    ['/sbc-invest/nouveau', 'invest'],
+    ['/sbc-invest/6a0000000000000000000003/modifier', 'invest'],
     ['/sbclove', 'sbclove'],
     ['/ads-network/manual-verifications', 'adsProofs'],
     ['/ads-network', 'ads'],
@@ -123,6 +126,7 @@ describe('homeFor', () => {
     expect(homeFor({ adsProofs: 'write' })).toBe('/ads-network/manual-verifications');
     expect(homeFor({ events: 'read', members: 'read' })).toBe('/users');
     expect(homeFor({ ads: 'read', adsProofs: 'read' })).toBe('/ads-network');
+    expect(homeFor({ invest: 'read' })).toBe('/sbc-invest');
   });
 
   it('skips modules without a screen of their own', () => {
