@@ -168,14 +168,27 @@ export const startPurchase = async (userId: string, accountIdRaw: string, body: 
     }
     const recent = await InvestPurchase.countDocuments({ userId: uid, createdAt: { $gt: new Date(Date.now() - 3_600_000) } });
     if (recent >= config.purchasesPerHour) throw new AppError('Trop d’achats en une heure. Réessayez plus tard.', 429, 'PURCHASE_LIMIT');
-    const waiting = await InvestPurchase.findOne({ accountId, userId: uid, status: PurchaseStatus.PENDING }).lean();
+    const waiting = await InvestPurchase.findOne({ accountId, userId: uid, status: PurchaseStatus.PENDING });
+    // Two taps at once: the first one's purchase was created after the key check above.
+    if (waiting && waiting.idempotencyKey === key) return { purchase: presentPurchase(waiting, a.name), sessionId: waiting.paymentSessionId ?? null };
     if (waiting) throw new AppError('Un achat de ce compte attend déjà votre paiement.', 409, 'PURCHASE_PENDING', { purchaseId: String(waiting._id) });
 
     // The code is checked before anything is reserved (it is used once).
     if (method === PayMethod.BALANCE && config.balanceNeedsCode) {
         const code = String(body?.authCode ?? '').trim();
         if (!code) throw new AppError('Entrez le code de votre application d’authentification.', 403, 'AUTHENTICATOR_CODE_REQUIRED');
-        await verifyMemberCode(userId, code);
+        try {
+            await verifyMemberCode(userId, code);
+        } catch (err) {
+            // The same tap sent twice: the first one used the code, and its purchase is the answer.
+            // It is recorded just after the code is accepted, hence the short second look.
+            for (const wait of [0, 250]) {
+                if (wait) await new Promise((r) => setTimeout(r, wait));
+                const same = await InvestPurchase.findOne({ userId: uid, idempotencyKey: key });
+                if (same) return { purchase: presentPurchase(same, a.name), sessionId: same.paymentSessionId ?? null };
+            }
+            throw err;
+        }
     }
 
     const now = new Date();

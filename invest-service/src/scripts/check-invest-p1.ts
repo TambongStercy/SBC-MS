@@ -57,9 +57,11 @@ stub.post('/api/users/internal/invest/buyers', (req, res) => {
         frozen: Boolean(buyers.get(id)?.frozen), investAccount: [...accountUsers.values()].some((u) => u.userId === id),
     })) });
 });
+let usedOnce = false;
 stub.post('/api/users/internal/:id/authenticator/verify', (req, res) => {
     if (req.body.action !== 'invest_purchase') { res.status(400).json({ success: false, message: 'Unknown action.' }); return; }
     if (req.body.code === '111111') { res.json({ success: true, data: { ok: true } }); return; }
+    if (req.body.code === '333333' && !usedOnce) { usedOnce = true; res.json({ success: true, data: { ok: true } }); return; } // once, like the real service
     res.status(400).json({ success: false, message: 'Code incorrect.' });
 });
 stub.post('/api/users/internal/admin-step-up', (req, res) => {
@@ -316,6 +318,22 @@ async function main() {
     check('admin holders, biggest first, with names', r.status === 200 && r.data.data.holders[0].parts === 10 && !!r.data.data.holders[0].name);
     r = await api.get(`/api/invest/admin/accounts/${A1}`, as(adminTok));
     check('admin detail: collected amount = paid purchases', r.status === 200 && r.data.data.amountCollected === 100 * 1000, String(r.data.data.amountCollected));
+
+    // ---------- the same tap sent twice at once ----------
+    r = await api.post('/api/invest/admin/accounts', { name: 'Compte double', totalParts: 100, unitPrice: 1000 }, as(adminTok));
+    const A3 = r.data.data.account._id;
+    await api.put(`/api/invest/admin/accounts/${A3}/info-sheet`, { text: 'x'.repeat(250) }, as(adminTok));
+    await api.post(`/api/invest/admin/accounts/${A3}/open`, { adminCode: '222222' }, as(adminTok));
+    for (const [label, extra] of [['Mobile Money', { method: 'mobile_money' }], ['balance', { method: 'balance', authCode: '333333' }]] as const) {
+        const M = oid();
+        balances.set(M, 5000);
+        const body = { idempotencyKey: key(), infoSheetVersion: 1, parts: 1, ...extra };
+        const taps = await Promise.all([1, 2, 3].map(() => api.post(`/api/invest/accounts/${A3}/purchases`, body, as(tok(M)))));
+        const ids = new Set(taps.map((t: any) => t.data?.data?.purchase?._id));
+        check(`${label}: three identical taps at once → one purchase, same answer`,
+            taps.every((t: any) => t.status === 201) && ids.size === 1 && (await InvestPurchase.countDocuments({ userId: M })) === 1
+            && (label === 'Mobile Money' || balances.get(M) === 4000), taps.map((t: any) => `${t.status}${t.data?.code ?? ''}`).join(' '));
+    }
     r = await api.post(`/api/invest/admin/accounts/${A1}/close-sale`, { adminCode: '222222' }, as(adminTok));
     check('closing a sale needs a reason', r.status === 400 && r.data.code === 'REASON_REQUIRED');
     r = await api.post(`/api/invest/admin/accounts/${A1}/close-sale`, { adminCode: '222222', reason: 'Toutes les parts sont vendues.' }, as(adminTok));

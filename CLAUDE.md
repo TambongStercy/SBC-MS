@@ -2240,7 +2240,7 @@ sharing + Invest wallet (7th ledger balance) + reconciliation, 3 member app, 4 a
 - **First deploy:** the usual new-service traps (deploy script picks it up on the 2nd run,
   `npm install` by hand, `INVEST_SERVICE_URL` in `gateway-service/.env`), `.env` from
   `.env.example` (same `SERVICE_SECRET` and `JWT_SECRET` as user-service).
-- Checks: `invest-service/src/scripts/check-invest-p1.ts` (54, real HTTP app + Mongo, stubbed
+- Checks: `invest-service/src/scripts/check-invest-p1.ts` (56, real HTTP app + Mongo, stubbed
   services), `user-service/src/scripts/check-invest-account.ts`, gateway `check-admin-permissions.ts`.
 
 ### SBC Support (support-service, 2026-11-17)
