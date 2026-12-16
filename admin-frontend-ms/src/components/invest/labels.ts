@@ -1,6 +1,6 @@
 import { formatDate, formatMoney, formatNumber, type StatusMap } from '../moduleKit';
 import { countryName } from '../../lib/countries';
-import type { InvestAccountPage, InvestAuditEntry, InvestPayMethod, InvestPurchase, Share, ShareStatus, SwitchMode } from '../../services/adminInvestApi';
+import type { InvestAccountPage, InvestAuditEntry, InvestPayMethod, InvestPurchase, Share, ShareStatus } from '../../services/adminInvestApi';
 
 /** SBC Invest: every code of the contract in plain French words. */
 
@@ -88,7 +88,6 @@ export function purchaseAlerts(p: InvestPurchase): string[] {
     return out;
 }
 
-export const MODE_LABELS: Record<SwitchMode, string> = { off: 'Fermée', allowlist: 'Comptes de test seulement', on: 'Ouverte à tous' };
 export const PAYOUT_MODE_LABELS = { off: 'Suspendu', manual: 'Préparé chaque mois, payé après validation', auto: 'Préparé et payé automatiquement' } as const;
 
 /** Francs, with centimes when there are any ("0,90 F", "12 500 F"). */
@@ -145,6 +144,10 @@ const ACTIONS: Record<string, string> = {
     'listing.cancelled': 'Offre de revente retirée',
     'trade.started': 'Achat de parts à un membre commencé',
     'trade.completed': 'Parts revendues',
+    'sales.opened_to_all': 'Ventes ouvertes à tous les membres',
+    'sales.closed_to_all': 'Ventes fermées pour tous les membres',
+    'resale.opened_to_all': 'Revente ouverte à tous les membres',
+    'resale.closed_to_all': 'Revente fermée pour tous les membres',
     'wallet.transfer': 'Argent envoyé vers le solde SBC',
 };
 export const actionLabel = (action: string) => ACTIONS[action] ?? action;

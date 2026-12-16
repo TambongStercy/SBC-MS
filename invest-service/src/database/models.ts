@@ -286,6 +286,15 @@ InvestAuditSchema.index({ accountId: 1, at: -1 });
 InvestAuditSchema.index({ action: 1, at: -1 });
 export const InvestAudit = model('InvestAudit', InvestAuditSchema, 'invest_audit');
 
+/** What an admin opened or closed for every member (services/switches.service.ts). */
+const InvestSettingSchema = new Schema<{ _id: string; mode: 'off' | 'on'; at: Date; by?: string | null }>({
+    _id: { type: String },
+    mode: { type: String, enum: ['off', 'on'], required: true },
+    at: { type: Date, required: true },
+    by: { type: String, default: null },
+}, { versionKey: false });
+export const InvestSetting = model('InvestSetting', InvestSettingSchema, 'invest_settings');
+
 /** Leader lease: with several processes, one runs the jobs. */
 const JobLockSchema = new Schema({
     _id: { type: String },

@@ -110,8 +110,12 @@ export interface Share {
     createdAt: string;
 }
 
+/** Who last opened or closed it from the admin; null while the server's own setting decides. */
+export interface SwitchChange { at: string; byName: string | null }
 export interface InvestSettings {
     sales: SwitchMode;
+    salesChange?: SwitchChange | null;
+    resaleChange?: SwitchChange | null;
     allowlisted: number;
     payouts: 'off' | 'manual' | 'auto';
     maturityDays: number;
@@ -140,6 +144,8 @@ export interface MoneyCheck { _id?: string; at: string; ok: boolean; reasons: st
 
 export interface InvestAccountPage {
     account: InvestAccount;
+    /** The sales of the whole service: closed, no member sees the account, whatever its own state. */
+    salesMode?: SwitchMode;
     holders: number;
     purchases: Partial<Record<InvestPurchaseStatus, { count: number; parts: number; amount: number }>>;
     amountCollected: number;
@@ -295,6 +301,10 @@ export type SaleMove = 'open' | 'pause' | 'resume' | 'close-sale';
 /** 🔑 A reason (10 characters) for `pause` and `close-sale`. */
 export const moveInvestSale = async (id: string, move: SaleMove, reason?: string): Promise<InvestAccount> =>
     unwrap(await apiClient.post(`${BASE}/accounts/${id}/${move}`, reason ? { reason } : {}), 'L’état de la vente n’a pas changé.');
+
+/** 🔑 Sales or resale, for every member. Closing asks a reason of 10 characters. */
+export const setInvestSwitch = async (what: 'sales' | 'resale', open: boolean, reason?: string): Promise<InvestSettings> =>
+    unwrap(await apiClient.post(`${BASE}/settings/${what}`, { open, ...(reason ? { reason } : {}) }), 'Le réglage n’a pas changé.');
 
 /** 🔑 Early closure, with a reason of 20 characters. Cannot be undone. */
 export const closeInvestAccount = async (id: string, reason: string): Promise<InvestAccount> =>

@@ -169,6 +169,23 @@ async function main() {
         api.post(`/api/invest/accounts/${a}/purchases`, { idempotencyKey: key(), infoSheetVersion: 1, ...body }, as(tok(m)));
     r = await buy(M1, A1, { parts: 3, method: 'balance', authCode: '111111' });
     check('sales off: refused (423)', r.status === 423 && r.data.code === 'SALES_CLOSED');
+    // The admin opens and closes the sales; until then the .env decides.
+    const sw = (what: string, body: object) => api.post(`/api/invest/admin/settings/${what}`, body, as(adminTok));
+    r = await sw('sales', { open: true });
+    check('switch: needs the admin code', r.status === 403 && r.data.code === 'ADMIN_CODE_REQUIRED', r.data);
+    r = await sw('sales', { open: true, adminCode: '222222' });
+    check('switch: an admin opens the sales to everyone', r.status === 200 && r.data.data.sales === 'on' && Boolean(r.data.data.salesChange?.at), r.data);
+    check('switch: members see it', (await api.get('/api/invest/accounts', as(tok(M1)))).data.data?.salesOpen === true);
+    r = await sw('sales', { open: false, adminCode: '222222' });
+    check('switch: closing needs a reason', r.status === 400 && r.data.code === 'REASON_REQUIRED', r.data);
+    r = await sw('sales', { open: false, reason: 'Pause pour vérification.', adminCode: '222222' });
+    check('switch: closed again, resale untouched', r.status === 200 && r.data.data.sales === 'off' && r.data.data.resale.mode === 'off', r.data);
+    check('switch: members no longer see it', (await api.get('/api/invest/accounts', as(tok(M1)))).data.data?.salesOpen === false);
+    check('switch: the purchase itself is refused', (await buy(M1, A1, { parts: 1, method: 'balance', authCode: '111111' })).data.code === 'SALES_CLOSED');
+    check('switch: a member cannot use it', (await api.post('/api/invest/admin/settings/sales', { open: true, adminCode: '222222' }, as(tok(M1)))).status === 403);
+    check('switch: unknown one refused', (await sw('payouts', { open: true, adminCode: '222222' })).status === 404);
+    check('switch: both changes are in the journal', (await api.get('/api/invest/admin/audit?scope=admin', as(adminTok))).data.data.entries.filter((e: any) => /^sales\.(opened|closed)_to_all$/.test(e.action)).length === 2);
+    await require('../database/models').InvestSetting.deleteMany({}); await require('../services/switches.service').refreshSwitches();
     config.sales.mode = 'allowlist';
     r = await buy(M1, A1, { parts: 3, method: 'balance', authCode: '111111' });
     check('allowlist: a member not listed is refused', r.status === 423);
