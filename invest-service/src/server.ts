@@ -6,6 +6,7 @@ import { childLogger } from './lib/logger';
 import { routes } from './api/routes';
 import { startJobs, stopJobs } from './services/jobs';
 import { buildIndexes } from './database/models';
+import { modeOf, startSwitches } from './services/switches.service';
 import { httpMetrics, metricsHandler } from './utils/metrics';
 
 const log = childLogger('Server');
@@ -31,7 +32,8 @@ async function main() {
     await connectDB();
     // The unique indexes are what keep purchases and holdings single: build them before serving.
     await buildIndexes();
-    const server = createApp().listen(config.port, () => log.info({ port: config.port, salesMode: config.sales.mode }, 'invest-service listening'));
+    await startSwitches();
+    const server = createApp().listen(config.port, () => log.info({ port: config.port, salesMode: modeOf('sales') }, 'invest-service listening'));
     startJobs();
 
     const shutdown = (signal: string) => {

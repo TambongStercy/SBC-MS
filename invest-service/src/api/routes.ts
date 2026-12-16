@@ -1,6 +1,5 @@
 import { NextFunction, Request, RequestHandler, Response, Router } from 'express';
 import mongoose from 'mongoose';
-import { config } from '../config';
 import { AppError } from '../lib/errors';
 import { childLogger } from '../lib/logger';
 import * as accounts from '../services/accounts.service';
@@ -13,6 +12,7 @@ import * as life from '../services/lifecycle.service';
 import * as purchases from '../services/purchase.service';
 import * as resale from '../services/resale.service';
 import * as revenue from '../services/revenue.service';
+import { modeOf, setSwitch } from '../services/switches.service';
 import * as wallet from '../services/wallet.service';
 import { AuthedRequest, requireAdmin, requireAdminStepUp, requireService, requireUser } from './auth';
 
@@ -45,7 +45,7 @@ export function routes(): Router {
 
     r.get('/health', (_req, res) => {
         const db = mongoose.connection.readyState === 1;
-        res.status(db ? 200 : 503).json({ success: db, service: 'invest-service', db, salesMode: config.sales.mode });
+        res.status(db ? 200 : 503).json({ success: db, service: 'invest-service', db, salesMode: modeOf('sales') });
     });
 
     // ---------- internal (service secret) ----------
@@ -97,6 +97,8 @@ export function routes(): Router {
     A.get('/accounts/:id/holders', h(async (req) => accounts.adminHolders(req.params.id, req.query)));
     A.get('/purchases', h(async (req) => purchases.adminPurchases(req.query)));
     A.get('/overview', h(async () => overview.overview()));
+    // Sales and resale for every member: opened and closed here, with the admin's code.
+    A.post('/settings/:what', requireAdminStepUp('invest_switch'), h(async (req) => { await setSwitch(admin(req), req.params.what, req.body ?? {}); return overview.settings(); }));
     A.get('/audit', h(async (req) => overview.auditTrail(req.query)));
     // Sharing the revenue: prepared, checked, then approved with the admin's code.
     A.get('/accounts/:id/distributions', h(async (req) => dist.listDistributions(req.params.id)));

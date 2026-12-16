@@ -135,4 +135,16 @@ describe('SbcInvestAccountPage · state', () => {
         await waitFor(() => expect(post).toHaveBeenLastCalledWith('/invest/admin/accounts/a1/provision', { referralCode: 'sbcinvest2' }));
         await waitFor(() => expect((screen.getByRole('button', { name: 'Ouvrir la vente' }) as HTMLButtonElement).disabled).toBe(false));
     });
+
+    it('an account on sale says when members cannot see it, because the sales are closed for everyone', async () => {
+        serve({ page: investPage({ salesMode: 'off' } as never) });
+        renderInvest('/sbc-invest/a1');
+        expect(await screen.findByText(/Les membres ne voient pas encore ce compte/)).toBeTruthy();
+        expect(screen.getByRole('link', { name: 'Ouvrir les ventes' }).getAttribute('href')).toBe('/sbc-invest');
+        cleanup();
+        serve({ page: investPage({ salesMode: 'on' } as never) });
+        renderInvest('/sbc-invest/a1');
+        await screen.findByRole('button', { name: 'Mettre en pause' });
+        expect(screen.queryByText(/Les membres ne voient pas encore ce compte/)).toBeNull();
+    });
 });

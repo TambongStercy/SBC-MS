@@ -10,6 +10,7 @@ import { openDistribution, presentDistribution } from './distribution.service';
 import { monthlyCommissions, pendingTotals } from './earnings.service';
 import { round2 } from './money';
 import { TO_LOOK_AT } from './purchase.service';
+import { changeOf, modeOf, Switch } from './switches.service';
 
 /** The module's home: the money in and out, and what waits for an admin. */
 export const overview = async () => {
@@ -35,15 +36,20 @@ export const overview = async () => {
         refundsWaiting: refunds.map((r: any) => ({ accountId: String(r._id), accountName: name(r._id), amount: r.amount, holders: r.n })),
         blocked: accounts.filter((a) => a.payoutsBlocked?.at).map((a) => ({ accountId: String(a._id), accountName: a.name, at: a.payoutsBlocked!.at, reasons: a.payoutsBlocked!.reasons })),
         purchasesToLookAt: stuck,
-        settings: settings(),
+        settings: await settings(),
     };
 };
 
-/** The switches as the service reads them (changed in its .env). */
-export const settings = () => ({
-    sales: config.sales.mode, allowlisted: config.sales.allowlist.size, payouts: config.payoutMode, maturityDays: config.maturityDays,
+/** Who last opened or closed it for everyone, from the admin. */
+const lastChange = async (what: Switch) => {
+    const c = changeOf(what);
+    return c && { at: c.at, byName: c.by ? (await memberNames([c.by])).get(c.by) ?? null : null };
+};
+/** The switches as the service reads them: sales and resale are an admin's, the others are in its .env. */
+export const settings = async () => ({
+    sales: modeOf('sales'), salesChange: await lastChange('sales'), resaleChange: await lastChange('resale'), allowlisted: config.sales.allowlist.size, payouts: config.payoutMode, maturityDays: config.maturityDays,
     transfers: config.transfersOpen, minTransfer: config.minTransfer,
-    resale: { mode: config.resale.mode, holdDays: config.resale.holdDays, feePct: config.resale.feePct, minPct: config.resale.minPct, maxPct: config.resale.maxPct },
+    resale: { mode: modeOf('resale'), holdDays: config.resale.holdDays, feePct: config.resale.feePct, minPct: config.resale.minPct, maxPct: config.resale.maxPct },
 });
 
 export const accountPage = async (id: string) => {
@@ -56,7 +62,7 @@ export const accountPage = async (id: string) => {
         started && base.account.userId ? filleulStats({ userId: base.account.userId, from: new Date(base.account.openedAt!).toISOString(), to: new Date().toISOString() }).catch(() => null) : null,
     ]);
     return {
-        ...base, pending, monthly, filleuls, openDistribution: open ? presentDistribution(open) : null, checks,
+        ...base, salesMode: modeOf('sales'), pending, monthly, filleuls, openDistribution: open ? presentDistribution(open) : null, checks,
         distributed: { commissions: round2(paid[0]?.commissions ?? 0), holders: paid[0]?.holders ?? 0, sbc: paid[0]?.sbc ?? 0, count: paid[0]?.n ?? 0 },
     };
 };

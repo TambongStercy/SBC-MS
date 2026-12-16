@@ -42,7 +42,7 @@ export function confirmFor(action: AccountAction, a: InvestAccount, run: (fn: ()
             return {
                 title: `Ouvrir la vente de « ${a.name} » ?`, tone: 'primary', confirmLabel: 'Ouvrir la vente',
                 body: <Bullets items={[
-                    'Les membres des pays choisis voient le compte et peuvent acheter des parts, si les ventes sont ouvertes sur le serveur.',
+                    'Les membres des pays choisis voient le compte et peuvent acheter des parts, dès que les ventes SBC Invest sont ouvertes aux membres.',
                     `Le nombre de parts, le prix, la part de SBC et la durée ne changeront plus.`,
                     `Les revenus sont partagés pendant ${formatNumber(a.durationMonths)} mois à partir de maintenant.`,
                 ]} />,

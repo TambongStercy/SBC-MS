@@ -14,6 +14,7 @@ import {
 } from './clients';
 import { costOf, purchaseEvent } from './earnings.service';
 import { trendOf } from './revenue.service';
+import { isOpenFor } from './switches.service';
 
 const log = childLogger('Purchases');
 
@@ -43,8 +44,7 @@ export const presentPurchase = (p: IInvestPurchase | Record<string, any>, accoun
 // ---------------- sales gate ----------------
 
 /** INVEST_SALES_MODE: off (default) → nobody; allowlist → listed members only; on → everyone. */
-export const salesOpenFor = (userId: string) =>
-    config.sales.mode === 'on' || (config.sales.mode === 'allowlist' && config.sales.allowlist.has(userId));
+export const salesOpenFor = (userId: string) => isOpenFor('sales', userId);
 
 const assertSalesOpen = (userId: string) => {
     if (!salesOpenFor(userId)) throw new AppError('SBC Invest n’est pas encore ouvert à l’achat.', 423, 'SALES_CLOSED');
