@@ -2646,13 +2646,25 @@ operator by operator (`CINETPAY_OPERATORS_BY_COUNTRY` in payment.service.ts):
 
 All of this applies **only while `CINETPAY_BF_API_KEY` and
 `CINETPAY_BF_API_PASSWORD` are non-empty** in payment-service `.env`; otherwise
-all of BF stays on MoneyFusion and the page asks nothing extra. On 2026-10-26 both keys existed but were **empty**, so
-BF was still on MoneyFusion. Fill them in and restart payment-service to switch;
-empty them to switch back. Before trusting BF payouts, send one small real payout:
-the CinetPay code `OM_BF` (`operatorMaps.ts`) follows the new API's
-`OM_CI` pattern but had never been used. The old API's codes were `OMBF`/`MOOVBF`.
-Also confirm the BF account's IP whitelist includes `207.180.242.122`.
-`src/scripts/check-bf-gateway.ts` asserts both states.
+all of BF stays on MoneyFusion and the page asks nothing extra. Empty them and
+restart payment-service to switch back (`.env.bak-20261216-cinetpay-bf` is prod's
+file from before the switch). `src/scripts/check-bf-gateway.ts` asserts both states.
+
+**Switched on prod 2026-12-16.**
+- **Login and checkout:** both answer from the server over IPv4 and IPv6. A 200 F
+  checkout was created and never paid.
+- **IP allow-list:** the BF account lists `207.180.242.122` and `2a02:c207:2301:9429::1`.
+  CinetPay's API answers over IPv6 too, so both are needed.
+- **Login errors:** `1005 INVALID_CREDENTIALS` means the key/password pair is wrong (the
+  first pair given had the account's sign-in password). `2011 NOT_ALLOWED` / "This Ip is
+  not withlisted" means the IP is missing from that country account's allow-list.
+- **Balance:** at the switch the BF balance was 379 F. The withdrawal request refuses
+  ("Withdrawals unavailable for now") when the net amount is above CinetPay's available
+  balance for the country, so Orange BF withdrawals wait for payins or a top-up.
+- **Still to prove:** `OM_BF` has still not been used for a real payout; the first real
+  payout and payin prove it.
+- **SN:** the SN keys in prod's `.env` answer `NOT_ALLOWED`. Harmless today, because SN is
+  on MoneyFusion.
 
 Two CinetPay payout bugs fixed at the same time:
 - **Rounding:** the approval paid `amount - fee` unrounded. With the fee stored
