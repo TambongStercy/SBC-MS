@@ -33,6 +33,7 @@ export const ADMIN_MODULES = [
   'communication',
   'settings',
   'whatsapp',
+  'invest',
   'staff',
 ] as const;
 
@@ -75,6 +76,7 @@ export const MODULE_INFO: Record<AdminModule, ModuleInfo> = {
   communication: { label: 'Chat et statuts', description: 'Conversations et statuts des membres.' },
   settings: { label: 'Réglages', description: 'Réglages, formations, stockage, événements communautaires.' },
   whatsapp: { label: 'WhatsApp', description: 'Connexion WhatsApp du serveur.' },
+  invest: { label: 'SBC Invest', description: 'Comptes SBC Invest : parts, achats, partage des revenus, fermetures.' },
   staff: { label: 'Équipe et droits', description: 'Gérer l’équipe et ses droits (super admin uniquement).' },
 };
 
@@ -88,7 +90,7 @@ export interface ModuleGroup {
 export const MODULE_GROUPS: ModuleGroup[] = [
   { id: 'dashboard', label: 'Tableau de bord', modules: ['dashboard'] },
   { id: 'members', label: 'Membres', modules: ['members', 'partners', 'leaderboard'] },
-  { id: 'money', label: 'Argent', modules: ['finance', 'payments', 'withdrawals', 'payouts'] },
+  { id: 'money', label: 'Argent', modules: ['finance', 'payments', 'withdrawals', 'payouts', 'invest'] },
   { id: 'services', label: 'Services', modules: ['boutique', 'tombola', 'impactChallenge', 'sbclove', 'ads', 'adsProofs', 'events'] },
   { id: 'communication', label: 'Communication', modules: ['relance', 'notifications', 'communication'] },
   { id: 'system', label: 'Système', modules: ['settings', 'whatsapp'] },
@@ -111,6 +113,7 @@ const PATH_RULES: { pattern: RegExp; module: AdminModule }[] = [
   { pattern: /^\/products(\/|$)/, module: 'boutique' },
   { pattern: /^\/tombola(\/|$)/, module: 'tombola' },
   { pattern: /^\/(impact-challenges|sbc-impact)(\/|$)/, module: 'impactChallenge' },
+  { pattern: /^\/sbc-invest(\/|$)/, module: 'invest' },
   { pattern: /^\/sbclove(\/|$)/, module: 'sbclove' },
   { pattern: /^\/ads-network\/manual-verifications(\/|$)/, module: 'adsProofs' },
   { pattern: /^\/ads-network(\/|$)/, module: 'ads' },
@@ -171,6 +174,7 @@ const MODULE_HOME: Partial<Record<AdminModule, string>> = {
   notifications: '/notifications',
   communication: '/chat',
   settings: '/settings',
+  invest: '/sbc-invest',
   staff: '/equipe',
 };
 

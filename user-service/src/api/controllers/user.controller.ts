@@ -2739,7 +2739,7 @@ export class UserController {
      * status/message/code (400 wrong, 429 locked, 403 none).
      */
     async internalVerifyAuthenticator(req: Request, res: Response): Promise<void> {
-        const action = req.body?.action === 'withdrawal' || req.body?.action === 'impact_jury' ? req.body.action as 'withdrawal' | 'impact_jury' : null;
+        const action = ['withdrawal', 'impact_jury', 'invest_purchase'].includes(req.body?.action) ? req.body.action as 'withdrawal' | 'impact_jury' | 'invest_purchase' : null;
         if (!action) {
             res.status(400).json({ success: false, message: 'Unknown action.' });
             return;

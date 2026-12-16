@@ -137,6 +137,16 @@ module.exports = {
         NODE_ENV: 'preprod',
         PORT: 6013
       }
+    },
+    {
+      // SBC Invest (DB sbc_invest_preprod).
+      name: 'invest-preprod',
+      cwd: './invest-service',
+      script: 'dist/server.js',
+      env: {
+        NODE_ENV: 'preprod',
+        PORT: 6014
+      }
     }
   ]
 };

@@ -5,6 +5,7 @@ import { Approval } from '../database/models/approval.model';
 import { Ticket } from '../database/models/ticket.model';
 import { AppError, badRequest, conflict, forbidden, notFound } from '../utils/errors';
 import { maskEmail, maskPhone } from '../utils/mask';
+import { getInvestMember, investConnected } from './clients/invest.client';
 import { getRiskMember, riskConnected } from './clients/risk.client';
 import { contactChange, getSupportDetails, getSupportMember, searchMembers, SupportMember, unbanMember } from './clients/user.client';
 import { memberPayins, memberWithdrawals } from './clients/payment.client';
@@ -88,6 +89,13 @@ export async function riskCard(userId: string) {
             level2: v.kyc.level2 ? { found: v.kyc.level2.found, asked: v.kyc.level2.asked, answered: v.kyc.level2.answered, gravatar: v.kyc.level2.gravatar, trigger: v.kyc.level2.trigger, checkedAt: v.kyc.level2.checkedAt } : null,
         } : null,
     };
+}
+
+/** SBC Invest on the member card (finance readers). */
+export async function investCard(userId: string) {
+    if (!/^[a-f0-9]{24}$/i.test(userId)) throw notFound('Membre introuvable.');
+    if (!investConnected()) return { available: false as const };
+    return { available: true as const, ...(await getInvestMember(userId)) };
 }
 
 /** A country team only sees the member's tickets from its countries (Phase 5). */

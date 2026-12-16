@@ -34,6 +34,9 @@ export enum TransactionType {
     ADVERTISING_EARNINGS = 'advertising_earnings',             // Campaign payout → Advertising balance
     ADVERTISING_TRANSFER_OUT = 'advertising_transfer_out',     // Advertising balance → Main balance
 
+    // SBC Invest (2026-12): Invest wallet → Main balance (record only, user-service moved the money)
+    INVEST_TRANSFER_OUT = 'invest_transfer_out',
+
     // Admin balance adjustment (record only: user-service moves the balance under the same reference)
     ADMIN_ADJUSTMENT = 'admin_adjustment',
 

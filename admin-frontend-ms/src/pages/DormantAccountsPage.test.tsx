@@ -32,7 +32,7 @@ const summary: api.DormantSummary = {
   byStatus: { active: tot(5, 600_000), inactive: tot(2, 100_000), dormant: tot(2, 50_000), long_dormant: tot(1, 250_000) },
   dormant: {
     ...tot(5, 400_000),
-    byBalance: { balance: 400_000, usdBalance: 0, activationBalance: 0, advertisingBalance: 0, eventOrganizerBalance: 0, sbcLiveBalance: 0 },
+    byBalance: { balance: 400_000, usdBalance: 0, activationBalance: 0, advertisingBalance: 0, eventOrganizerBalance: 0, sbcLiveBalance: 0, investBalance: 0 },
     byCountry: [{ country: 'CM', ...tot(5, 400_000) }],
     bySize: [{ key: 'gt200k', label: '> 200 000', ...tot(1, 250_000) }],
     flags: { commissionsNoLogin: tot(1, 20_000), fraudFlag: tot(0, 0), checked: tot(0, 0), noAuthenticator: tot(5, 400_000), neverWithdrew: tot(5, 400_000) },
@@ -46,7 +46,7 @@ const summary: api.DormantSummary = {
 const row: api.DormantRow = {
   _id: '6a0000000000000000000001', name: 'Awa Dormante', email: 'awa@e2e.test', phoneNumber: '237670000001', country: 'CM', status: 'long_dormant',
   lastSeenAt: '2025-01-01T00:00:00Z', basis: 'created',
-  balances: { balance: 250_000, usdBalance: 0, activationBalance: 0, advertisingBalance: 0, eventOrganizerBalance: 0, sbcLiveBalance: 0 },
+  balances: { balance: 250_000, usdBalance: 0, activationBalance: 0, advertisingBalance: 0, eventOrganizerBalance: 0, sbcLiveBalance: 0, investBalance: 0 },
   debt: 0, heldXaf: 250_000, commissionsNoLogin: true, lastCommissionAt: null, lastWithdrawalAt: null, authenticator: false, fraudFlag: false, frozen: false,
   checkedAt: null, checkedBy: null, checkedNote: null, reactivatedAt: null, holdUntil: null,
 };

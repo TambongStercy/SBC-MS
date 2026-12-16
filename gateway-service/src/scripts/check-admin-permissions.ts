@@ -66,6 +66,11 @@ is('POST', '/api/notifications/push/admin/audience', 'notifications', 'read');
 is('POST', '/api/notifications/push/admin/announce', 'notifications', 'write');
 is('POST', '/api/relance/admin/messages/preview', 'relance', 'read');
 is('GET', '/api/whatsapp/qr', 'whatsapp', 'read');
+// SBC Invest: admin routes are module « invest »; member routes are not admin calls.
+is('GET', '/api/invest/admin/accounts', 'invest', 'read');
+is('POST', '/api/invest/admin/accounts/abc/open', 'invest', 'write');
+is('GET', '/api/invest/accounts', null);
+is('POST', '/api/invest/accounts/abc/purchases', null);
 // SBC Support authenticates its own desk: never caught by the admin gate.
 is('POST', '/api/support/desk/auth/login', null);
 is('GET', '/api/support/desk/tickets', null);

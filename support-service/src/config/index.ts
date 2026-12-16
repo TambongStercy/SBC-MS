@@ -120,6 +120,8 @@ function load() {
             notification: ensureNoTrailingSlash(process.env.NOTIFICATION_SERVICE_URL || 'http://localhost:3002'),
             /** Security plan Phase 4: the fraud engine (internal only). Empty: the member card says it is not connected. */
             risk: ensureNoTrailingSlash(process.env.RISK_SERVICE_URL || ''),
+            /** SBC Invest (internal only). Empty: no « SBC Invest » on the member card. */
+            invest: ensureNoTrailingSlash(process.env.INVEST_SERVICE_URL || ''),
             timeoutMs: intEnv('SERVICE_TIMEOUT_MS', 8000),
         },
         /**

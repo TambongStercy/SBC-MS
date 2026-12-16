@@ -806,6 +806,15 @@ class PaymentService {
             return;
         }
 
+        // SBC Invest: the account's commissions belong to the holders of its parts (invest-service
+        // shares them); nothing leaves it by withdrawal or transfer, member or admin path.
+        if (lock.reason === 'invest_account') {
+            log.warn(`Withdrawal refused for user ${userId}: SBC Invest account (${audience})`);
+            throw new AppError(audience === 'admin'
+                ? 'Compte SBC Invest : son argent revient aux détenteurs de parts et est partagé par SBC Invest. Aucun retrait ni transfert.'
+                : 'Ce compte ne peut ni retirer ni transférer.', 403);
+        }
+
         // Security plan Phase 5: money frozen by support, until an approved unfreeze (no end date to show).
         if (lock.reason === 'account_frozen') {
             log.warn(`Withdrawal refused for user ${userId}: money frozen by support (${audience})`);

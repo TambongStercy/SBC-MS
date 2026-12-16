@@ -3,7 +3,7 @@ import apiClient from '../api/apiClient';
 /** Security plan Phase 7: dormant accounts (user-service; gateway module finance). */
 
 export type DormancyStatus = 'active' | 'inactive' | 'dormant' | 'long_dormant';
-export type BalanceField = 'balance' | 'usdBalance' | 'activationBalance' | 'advertisingBalance' | 'eventOrganizerBalance' | 'sbcLiveBalance';
+export type BalanceField = 'balance' | 'usdBalance' | 'activationBalance' | 'advertisingBalance' | 'eventOrganizerBalance' | 'sbcLiveBalance' | 'investBalance';
 
 export interface Totals { count: number; xaf: number; usd: number; xafEq: number }
 

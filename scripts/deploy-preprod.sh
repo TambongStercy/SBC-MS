@@ -48,6 +48,7 @@ declare -A PM2_NAME=(
   [event-service]="event-preprod"
   [support-service]="support-preprod"
   [risk-service]="risk-preprod"
+  [invest-service]="invest-preprod"
 )
 
 CHANGED_SERVICES=()
@@ -167,7 +168,7 @@ pm2 save
 echo "$LOG_PREFIX Running health checks..."
 sleep 5
 
-PORTS=("6001" "6002" "6003" "6004" "6006" "6007" "6008" "6009" "6010" "6012" "6013")
+PORTS=("6001" "6002" "6003" "6004" "6006" "6007" "6008" "6009" "6010" "6012" "6013" "6014")
 FAILED=0
 
 for PORT in "${PORTS[@]}"; do

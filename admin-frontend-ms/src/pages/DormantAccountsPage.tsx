@@ -25,7 +25,7 @@ const STATUS_LABEL: Record<DormancyStatus, string> = { active: 'Actif', inactive
 const STATUS_TONE: Record<DormancyStatus, 'neutral' | 'info' | 'warning' | 'danger'> = { active: 'neutral', inactive: 'info', dormant: 'warning', long_dormant: 'danger' };
 const BALANCE_LABEL: Record<BalanceField, string> = {
   balance: 'Solde principal (F)', usdBalance: 'Solde USD', activationBalance: 'Solde d’activation', advertisingBalance: 'Solde publicité',
-  eventOrganizerBalance: 'Solde organisateur', sbcLiveBalance: 'Solde SBC Live',
+  eventOrganizerBalance: 'Solde organisateur', sbcLiveBalance: 'Solde SBC Live', investBalance: 'Solde SBC Invest',
 };
 const BASIS_LABEL: Record<string, string> = {
   signin: 'connexion', token: 'dernière session', activity: 'activité', ip: 'date d’IP (inscription)', created: 'création du compte', none: 'aucune date',
@@ -283,7 +283,7 @@ const DormantAccountsPage: React.FC = () => {
                     <TD numeric>
                       <span className="whitespace-nowrap">{formatMoney(r.heldXaf)}</span>
                       <div className="max-w-[14rem] text-xs text-fg-muted">
-                        {(Object.keys(BALANCE_LABEL) as BalanceField[]).filter(f => r.balances[f] > 0).map(f => (f === 'usdBalance' ? usd(r.balances[f]) : `${BALANCE_LABEL[f].replace(' (F)', '')} ${formatNumber(r.balances[f])}`)).join(' · ')}
+                        {(Object.keys(BALANCE_LABEL) as BalanceField[]).filter(f => (r.balances[f] ?? 0) > 0).map(f => (f === 'usdBalance' ? usd(r.balances[f]) : `${BALANCE_LABEL[f].replace(' (F)', '')} ${formatNumber(r.balances[f])}`)).join(' · ')}
                         {r.debt > 0 && ` · dette ${formatNumber(r.debt)}`}
                       </div>
                     </TD>

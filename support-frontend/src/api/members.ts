@@ -1,5 +1,5 @@
 import { api } from './http';
-import type { MemberHit, MemberWithdrawal, Payin, RiskCard, SupportMember, Ticket } from './types';
+import type { MemberHit, MemberWithdrawal, Payin, InvestCard, RiskCard, SupportMember, Ticket } from './types';
 
 export interface CommissionInfo {
   transactionId: string; amount: number; currency: string; status: string; createdAt: string; description?: string;
@@ -16,6 +16,7 @@ export const membersApi = {
   withdrawals: (id: string) => api.get<MemberWithdrawal[]>(`/members/${encodeURIComponent(id)}/withdrawals`, { limit: 20 }),
   tickets: (id: string) => api.get<Ticket[]>(`/members/${encodeURIComponent(id)}/tickets`),
   /** Security plan Phase 4: score, reasons, linked accounts, KYC (finance managers). */
+  invest: (id: string) => api.get<InvestCard>(`/members/${encodeURIComponent(id)}/invest`),
   risk: (id: string) => api.get<RiskCard>(`/members/${encodeURIComponent(id)}/risk`),
   // Session replay + live assistance (OpenReplay, 2026-11-23). Links come only from the audited calls.
   sessions: (id: string) => api.get<{ live: ReplaySession[]; recorded: ReplaySession[] }>(`/members/${encodeURIComponent(id)}/sessions`),

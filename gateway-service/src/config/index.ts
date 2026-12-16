@@ -39,6 +39,7 @@ interface IConfig {
         sbcloveServiceUrl: string;
         eventServiceUrl: string;
         supportServiceUrl: string;
+        investServiceUrl: string;
         /** Security plan Phase 9 → 4: automation signals per member go to the fraud engine. Empty = off. */
         riskServiceUrl: string;
     };
@@ -83,6 +84,8 @@ const config: IConfig = {
         eventServiceUrl: process.env.EVENT_SERVICE_URL || 'http://localhost:3011',
         // SBC Support (agent desk + member help). Prod 3012, preprod 6012.
         supportServiceUrl: process.env.SUPPORT_SERVICE_URL || 'http://localhost:3012',
+        // SBC Invest (parts of an SBC account sharing its commissions). Prod 3014, preprod 6014.
+        investServiceUrl: process.env.INVEST_SERVICE_URL || 'http://localhost:3014',
         riskServiceUrl: (process.env.RISK_SERVICE_URL || '').replace(/\/+$/, '')
     }
 };

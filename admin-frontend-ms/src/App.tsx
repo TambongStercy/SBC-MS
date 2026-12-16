@@ -43,6 +43,10 @@ import SbcImpactEditionPage from './pages/SbcImpactEditionPage';
 import SbcImpactTombolaHistoryPage from './pages/SbcImpactTombolaHistoryPage';
 import SbcImpactShowcasePage from './pages/SbcImpactShowcasePage';
 import SbcImpactShowcaseDetailPage from './pages/SbcImpactShowcaseDetailPage';
+import SbcInvestPage from './pages/SbcInvestPage';
+import SbcInvestAccountFormPage from './pages/SbcInvestAccountFormPage';
+import SbcInvestAccountPage from './pages/SbcInvestAccountPage';
+import SbcInvestPurchasesPage from './pages/SbcInvestPurchasesPage';
 import AdsNetworkDashboardPage from './pages/AdsNetworkDashboardPage';
 import AdsNetworkReviewPage from './pages/AdsNetworkReviewPage';
 import AdsNetworkManualVerifyPage from './pages/AdsNetworkManualVerifyPage';
@@ -117,6 +121,11 @@ function App() {
             <Route path="/sbc-impact/vitrine" element={<SbcImpactShowcasePage />} />
             <Route path="/sbc-impact/vitrine/:id" element={<SbcImpactShowcaseDetailPage />} />
             <Route path="/sbc-impact/:id" element={<SbcImpactEditionPage />} />
+            <Route path="/sbc-invest" element={<SbcInvestPage />} />
+            <Route path="/sbc-invest/nouveau" element={<SbcInvestAccountFormPage key="new" />} />
+            <Route path="/sbc-invest/achats" element={<SbcInvestPurchasesPage />} />
+            <Route path="/sbc-invest/:id" element={<SbcInvestAccountPage />} />
+            <Route path="/sbc-invest/:id/modifier" element={<SbcInvestAccountFormPage key="edit" />} />
             <Route path="/ads-network" element={<AdsNetworkDashboardPage />} />
             <Route path="/ads-network/review" element={<AdsNetworkReviewPage />} />
             <Route path="/ads-network/manual-verifications" element={<AdsNetworkManualVerifyPage />} />

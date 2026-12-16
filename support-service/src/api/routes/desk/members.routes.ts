@@ -72,6 +72,13 @@ router.get('/:userId/risk', requirePermission('risk.read'), ah(async (req, res) 
     res.json({ success: true, data: card });
 }));
 
+// SBC Invest: the member's parts, Invest wallet, purchases, revenue and resales (read only).
+router.get('/:userId/invest', requirePermission('finance.read'), ah(async (req, res) => {
+    const card = await members.investCard(req.params.userId);
+    await audit({ actor: actorOf(req), action: 'member.invest.viewed', target: { type: 'member', id: req.params.userId }, meta: { available: card.available }, ...reqCtx(req) });
+    res.json({ success: true, data: card });
+}));
+
 // Security plan Phase 4 blocking mode: release a member the fraud engine holds (another finance manager approves).
 router.post('/:userId/risk/release', requirePermission('risk.decide'), requireReauth, ah(async (req, res) => {
     const a = await requestRiskRelease(req.params.userId, req.body ?? {}, ref(req), reqCtx(req));

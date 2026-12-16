@@ -25,6 +25,7 @@ import {
   MessageMultiple01Icon,
   PackageIcon,
   PartyIcon,
+  PieChartIcon,
   RssIcon,
   SecurityCheckIcon,
   SentIcon,
@@ -137,6 +138,7 @@ export const MENU: MenuGroup[] = [
       { label: 'Historique des retraits', path: '/withdrawals/history', icon: Clock01Icon },
       { label: 'Analyse membres', path: '/user-analytics', icon: Analytics01Icon },
       { label: 'Comptes dormants', path: '/comptes-dormants', icon: Moon02Icon },
+      { label: 'SBC Invest', path: '/sbc-invest', icon: PieChartIcon },
     ],
   },
   {
@@ -216,6 +218,7 @@ const SHORTCUT_PATHS = [
   '/notifications',
   '/chat',
   '/settings',
+  '/sbc-invest',
   '/equipe',
 ];
 

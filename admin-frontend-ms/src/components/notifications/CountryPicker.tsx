@@ -40,7 +40,7 @@ export function CountryPicker({ value, onChange }: { value: string[]; onChange: 
                 <HugeiconsIcon icon={Search01Icon} size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle" aria-hidden="true" />
                 <Input id={`${id}-search`} className="h-11 pl-9" value={search} onChange={e => setSearch(e.target.value)} placeholder="Rechercher un pays" />
             </div>
-            <div className="max-h-56 overflow-y-auto rounded-control border border-line bg-surface" role="group" aria-label="Pays">
+            <div className="relative max-h-56 overflow-y-auto rounded-control border border-line bg-surface" role="group" aria-label="Pays">
                 {shown.length === 0 ? (
                     <p className="px-3 py-3 text-sm text-fg-muted">Aucun pays ne correspond.</p>
                 ) : shown.map(([code, name]) => (
