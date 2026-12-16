@@ -6,7 +6,7 @@ import logger from '../../utils/logger';
 
 const log = logger.getLogger('ServiceClient');
 
-export type ServiceName = 'user' | 'payment' | 'advertising' | 'notification' | 'risk';
+export type ServiceName = 'user' | 'payment' | 'advertising' | 'notification' | 'risk' | 'invest';
 
 export interface ServiceResponse<T = any> {
     ok: boolean;

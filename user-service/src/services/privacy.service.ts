@@ -7,6 +7,7 @@ import { PRIVACY_POLICY_VERSION, isBeninCountry } from '../config/privacy';
 import logger from '../utils/logger';
 import { UserGeoDayModel } from '../database/models/user-geo-day.model';
 import { forgetConsent } from './activity-signals.service';
+import { assertNoInvestStake } from './invest-wallet.service';
 
 const log = logger.getLogger('PrivacyService');
 const httpError = (status: number, message: string) => Object.assign(new Error(message), { status });
@@ -88,6 +89,7 @@ export async function deleteOwnAccount(userId: string, password: string) {
     if (!password || !user.password || !(await bcrypt.compare(String(password), user.password))) {
         throw httpError(400, 'Mot de passe incorrect.');
     }
+    await assertNoInvestStake(userId);
     await UserModel.updateOne({ _id: userId }, {
         $set: { deleted: true, deletedAt: new Date(), deletionReason: 'member_request', shareContactInfo: false },
         $unset: { token: '' },

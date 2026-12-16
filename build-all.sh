@@ -24,6 +24,7 @@ ALL_SERVICES=(
   "event-service"
   "support-service"
   "risk-service"
+  "invest-service"
 )
 
 ROOT_DIR=$(pwd)

@@ -24,6 +24,7 @@ jobs:
           - event-service
           - support-service
           - risk-service
+          - invest-service
       fail-fast: false
 
     steps:

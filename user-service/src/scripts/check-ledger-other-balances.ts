@@ -94,7 +94,7 @@ const main = async () => {
     await snapshotOpeningBalances({ apply: true, log: () => undefined });
     check('snapshot done: openings for every member, including one who moved during it', (await WalletOpeningBalanceModel.findOne({ userId: n, currency: 'ACTIVATION' }).lean())?.amount === 70
         && (await WalletOpeningBalanceModel.findOne({ userId: e, currency: 'ACTIVATION' }).lean())?.amount === 150);
-    check('snapshot: six balances per member', (await WalletOpeningBalanceModel.countDocuments({ userId: a })) === 6
+    check('snapshot: seven balances per member (Invest since 2026-12)', (await WalletOpeningBalanceModel.countDocuments({ userId: a })) === 7
         && (await WalletOpeningBalanceModel.findOne({ userId: a, currency: 'SBC_LIVE' }).lean())?.amount === 800);
     await new Promise(r => setTimeout(r, 15));
 
@@ -188,7 +188,7 @@ const main = async () => {
     let findings = (await runLedgerCheck()).filter(f => f.kind === 'balance');
     check('nightly check: every balance agrees with opening + movements', findings.length === 0, JSON.stringify(findings));
     const cards = await ledgerBalances([String(a)]);
-    check('support card: six balances, all A = B', (cards.get(String(a)) ?? []).length === 6 && (cards.get(String(a)) ?? []).every(l => l.matches));
+    check('support card: seven balances, all A = B', (cards.get(String(a)) ?? []).length === 7 && (cards.get(String(a)) ?? []).every(l => l.matches));
     await UserModel.collection.updateOne({ _id: b }, { $inc: { activationBalance: 999 } });
     findings = (await runLedgerCheck()).filter(f => f.kind === 'balance');
     check('nightly check: a write that bypassed the journal is found on ACTIVATION',

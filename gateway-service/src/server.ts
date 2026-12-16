@@ -370,6 +370,17 @@ app.use('/api/support', proxy(config.services.supportServiceUrl, {
   }
 }));
 
+// SBC Invest: member routes (/api/invest/*) and admin routes (/api/invest/admin/*, module
+// « invest » in admin-routes.ts). Path kept. Its internal routes (/api/invest/internal/*) are
+// for payment-service on localhost only: refused here, whatever the caller sends.
+app.use('/api/invest/internal', (_req, res) => { res.status(404).json({ success: false, message: 'Not found' }); });
+app.use('/api/invest', proxy(config.services.investServiceUrl, {
+  proxyReqPathResolver: (req) => {
+    log.debug(`Proxying ${req.method} ${req.originalUrl} to invest service`);
+    return req.originalUrl;
+  }
+}));
+
 // --- GLOBAL MIDDLEWARE ---
 // Apply body parsers AFTER proxy routes
 app.use(express.json({ limit: '200mb' }));

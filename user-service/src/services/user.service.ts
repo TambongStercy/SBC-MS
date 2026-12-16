@@ -1,3 +1,4 @@
+import { assertNoInvestStake } from './invest-wallet.service';
 import { pushNewFilleul } from './push-notify';
 import { convertBalance } from './wallet-conversion.service';
 import { InsufficientAvailableBalanceError } from '../database/repositories/user.repository';
@@ -559,6 +560,8 @@ export class UserService {
         // Suspended (services/account-ban.service.ts): said only now that the password matched (no enumeration).
         if ((user as any).ban?.at) { throw new AccountBannedError(); }
         if (user.blocked) { throw new Error('User account is blocked'); }
+        // SBC Invest account: nobody signs in to it (invest-service manages it).
+        if ((user as any).investAccount?.accountId) { throw new Error('User account is blocked'); }
 
         // Update IP Address (async)
         if (ipAddress && ipAddress !== user.ipAddress) { /* ... IP update logic ... */ }
@@ -973,6 +976,7 @@ export class UserService {
      */
     async softDeleteUser(userId: string | Types.ObjectId, reason?: string): Promise<boolean> {
         try {
+            await assertNoInvestStake(userId);
             await userRepository.softDeleteById(userId, reason);
             return true;
         } catch (error) {
@@ -4063,8 +4067,8 @@ export class UserService {
 
         const user = await userRepository.findByIdentifier(identifier);
 
-        // IMPORTANT: Do not confirm if the user exists.
-        if (user && !user.blocked && !user.deleted) {
+        // IMPORTANT: Do not confirm if the user exists. An SBC Invest account never gets a code.
+        if (user && !user.blocked && !user.deleted && !(user as any).investAccount?.accountId) {
             try {
                 const issued = await this.issueAccountAccessOtp(user, { purpose, channelOverride });
                 if (!issued.sent) throw new OtpThrottledError(issued.retryAfterSeconds);

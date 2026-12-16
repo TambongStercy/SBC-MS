@@ -2297,12 +2297,14 @@ export class ReferralRepository {
         // `deleted: true`. Inside an $or that condition is invisible to the
         // hook, so `$or: [{deleted:true},{blocked:true}]` silently returns only
         // the blocked users and soft-deleted accounts leak back into the board.
-        const [deletedUsers, blockedUsers] = await Promise.all([
+        // SBC Invest accounts are SBC's own: never ranked, never paid a bonus.
+        const [deletedUsers, blockedUsers, investUsers] = await Promise.all([
             UserModel.find({ deleted: true }, { _id: 1 }).lean(),
             UserModel.find({ blocked: true }, { _id: 1 }).lean(),
+            UserModel.find({ 'investAccount.accountId': { $exists: true } }, { _id: 1 }).lean(),
         ]);
         const excludedIds = new Set(
-            [...deletedUsers, ...blockedUsers].map((u) => u._id.toString())
+            [...deletedUsers, ...blockedUsers, ...investUsers].map((u) => u._id.toString())
         );
 
         // The board ranks *subscribers*, so non-subscribers must be excluded

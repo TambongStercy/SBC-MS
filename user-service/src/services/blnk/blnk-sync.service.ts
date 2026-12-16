@@ -46,6 +46,8 @@ export function counterpartFor(m: Pick<IWalletMovement, 'source' | 'reference' |
     if (m.currency === 'ADVERTISING') return '@Advertising';
     if (m.currency === 'EVENT_ORGANIZER') return '@EventOrganizer';
     if (m.currency === 'SBC_LIVE') return '@SbcLive';
+    // SBC Invest: the wallet, and the main-balance side of a sweep or a transfer.
+    if (m.currency === 'INVEST' || s.startsWith('invest-')) return '@Invest';
     if (s.startsWith('commission-reversal') || ref.startsWith('commission-reversal:')) return '@Commissions';
     if (s === 'commission') return '@Commissions';
     if (s === 'deposit') return '@Deposits';

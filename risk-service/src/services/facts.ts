@@ -35,9 +35,14 @@ export async function collectFacts(coll: CollectionOf, opts: { since?: Date | nu
         if (k) facts.identifiers.push({ kind: 'profile_momo', value: k, userId: id });
     }
 
+    // SBC Invest's own accounts (2026-12) recruit for everyone: their tree says nothing about a member.
+    const invest = new Set<string>();
+    for await (const u of coll('users', 'users').find({ 'investAccount.accountId': { $exists: true } }, { projection: { _id: 1 } }) as any) invest.add(String(u._id));
+
     // referrals, levels 1–3 (archived ones still count: the tree existed); in scope, only inside the group
     const rq: any = { referralLevel: { $gte: 1, $lte: 3 }, ...(scope ? { referrer: anyId, referredUser: anyId } : {}) };
     for await (const r of coll('users', 'referrals').find(rq, { projection: { referrer: 1, referredUser: 1, referralLevel: 1 } }).batchSize(10000) as any) {
+        if (invest.has(String(r.referrer))) continue;
         if (r.referrer && r.referredUser) facts.referrals.push({ referrer: String(r.referrer), referred: String(r.referredUser), level: r.referralLevel });
     }
 
