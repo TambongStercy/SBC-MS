@@ -1,4 +1,4 @@
-import { cleanup, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import apiClient from '../api/apiClient';
 import { investAccount, investOverview, investShare, ok, refusal, renderInvest } from '../components/invest/investTestUtils';
@@ -41,7 +41,7 @@ describe('SbcInvestPage', () => {
         expect(screen.queryByText(/partage n° 5/)).toBeNull();
         expect(screen.queryByText(/SBC Invest 5 : remboursements/)).toBeNull();
         expect(screen.getByRole('link', { name: 'Créer un compte' }).getAttribute('href')).toBe('/sbc-invest/nouveau');
-        expect(screen.getByText('Comptes de test seulement (2)')).toBeTruthy();
+        expect(screen.getByText(/Réservées aux comptes de test.*\(2\)/)).toBeTruthy();
     });
 
     it('a read-only admin sees the figures, not « Créer un compte »', async () => {
@@ -60,5 +60,40 @@ describe('SbcInvestPage', () => {
         renderInvest('/sbc-invest');
         expect(await screen.findByText('Service momentanément indisponible.')).toBeTruthy();
         expect((await screen.findAllByText('SBC Invest 1')).length).toBeGreaterThan(0);
+    });
+
+    const withSales = (sales: string, salesChange: unknown = null) => {
+        const o = investOverview();
+        return { ...o, settings: { ...o.settings, sales, salesChange } };
+    };
+
+    it('an admin opens the sales to every member, after a confirmation', async () => {
+        answer(withSales('off'));
+        vi.mocked(apiClient.post).mockResolvedValue(ok({}));
+        renderInvest('/sbc-invest');
+        expect(await screen.findByText(/Fermées : les membres ne voient pas SBC Invest/)).toBeTruthy();
+        fireEvent.click(screen.getByRole('button', { name: 'Ventes : ouvrir à tous' }));
+        const dialog = within(await screen.findByRole('dialog'));
+        expect(dialog.getByText(/avec de l’argent réel/)).toBeTruthy();
+        expect(apiClient.post).not.toHaveBeenCalled();
+        fireEvent.click(dialog.getByRole('button', { name: 'Ouvrir à tous' }));
+        await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/invest/admin/settings/sales', { open: true }));
+    });
+
+    it('closing asks a reason, and says who changed it last; a read-only admin has no button', async () => {
+        answer(withSales('on', { at: '2026-12-16T21:00:00.000Z', byName: 'Awa Ndiaye' }));
+        vi.mocked(apiClient.post).mockResolvedValue(ok({}));
+        renderInvest('/sbc-invest');
+        expect(await screen.findByText(/par Awa Ndiaye/)).toBeTruthy();
+        fireEvent.click(screen.getByRole('button', { name: 'Ventes : fermer' }));
+        const dialog = within(await screen.findByRole('dialog'));
+        expect((dialog.getByRole('button', { name: 'Fermer les ventes' }) as HTMLButtonElement).disabled).toBe(true);
+        fireEvent.change(dialog.getByRole('textbox'), { target: { value: 'Vérification des comptes.' } });
+        fireEvent.click(dialog.getByRole('button', { name: 'Fermer les ventes' }));
+        await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/invest/admin/settings/sales', { open: false, reason: 'Vérification des comptes.' }));
+        cleanup();
+        renderInvest('/sbc-invest', 'read');
+        expect(await screen.findByText(/Ouvertes : tous les membres/)).toBeTruthy();
+        expect(screen.queryByRole('button', { name: 'Ventes : fermer' })).toBeNull();
     });
 });

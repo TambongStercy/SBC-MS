@@ -47,6 +47,7 @@ it and sends the request again by itself.
 | Route | Notes |
 |---|---|
 | `GET /admin/overview` | `{ totals:{accounts,investors,partsSold,purchases,collected,commissions,paidToMembers,sbcShare,distributions,resales,resaleAmount,resaleFees,openListings}, waiting:[Distribution], refundsWaiting:[{accountId,accountName,amount,holders}], blocked:[{accountId,accountName,at,reasons}], purchasesToLookAt, settings }` |
+| `POST /admin/settings/sales` · `/resale` 🔑 | `{ open, reason }` (reason of 10 characters to close) → `settings`. For every member; wins over the .env modes. `settings.sales` / `settings.resale.mode` = the mode in force, `salesChange` / `resaleChange` `{ at, byName }\|null`. `GET /admin/accounts/:id` carries `salesMode` |
 | `GET /admin/accounts` · `POST /admin/accounts` | create `{ name, description, totalParts, unitPrice, maxSharePct, maxPartsPerPurchase, sbcCutPct, durationMonths, allowedCountries:[ISO2], referralCode? }` → `{ account, provisioning:'done'\|'failed', provisioningError }` |
 | `GET /admin/accounts/:id` | `{ account, holders, purchases:{status:{count,parts,amount}}, amountCollected, pending:{ready,waiting,inDistribution,toDeduct}, monthly:[{month,commissions,count}], filleuls:{signups,activated}\|null, openDistribution, checks:[{at,ok,reasons}], distributed:{commissions,holders,sbc,count} }` |
 | `PATCH /admin/accounts/:id` | same fields; once on sale only `description`, `allowedCountries`, `maxPartsPerPurchase` (409 `TERMS_LOCKED`) |

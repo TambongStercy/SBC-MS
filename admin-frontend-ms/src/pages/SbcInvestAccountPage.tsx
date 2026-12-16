@@ -150,6 +150,14 @@ function AccountView({ id }: { id: string }) {
                     <p className="mt-1">Dès que les chiffres concordent, une nouvelle vérification débloque le compte.</p>
                 </Notice>
             )}
+            {a.status === 'selling' && page.salesMode && page.salesMode !== 'on' && (
+                <Notice tone="warning">
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                        <span>{page.salesMode === 'off' ? 'Les membres ne voient pas encore ce compte : les ventes SBC Invest sont fermées pour tout le monde.' : 'Seuls les comptes de test voient ce compte : les ventes SBC Invest ne sont pas ouvertes à tous.'}</span>
+                        <Button asChild size="lg"><Link to="/sbc-invest">{canWrite ? 'Ouvrir les ventes' : 'Voir'}</Link></Button>
+                    </div>
+                </Notice>
+            )}
             {missing.length > 0 && canWrite && <Notice tone="info">Avant d’ouvrir la vente, il reste à {missing.join(' et à ')}.</Notice>}
             {!a.userId && a.status === 'draft' && (
                 <ProvisionCard key={provisioningError ?? 'none'} account={a} error={provisioningError} canWrite={canWrite} onDone={() => { setProvisioningError(undefined); refresh(); }} />

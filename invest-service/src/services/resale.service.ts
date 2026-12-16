@@ -11,6 +11,7 @@ import { getBuyer, isRefusal, memberNames, openFinanceCase, pushMember, verifyMe
 import { costOf, tradeEvents } from './earnings.service';
 import { round2 } from './money';
 import { assertBuyer, ensureHolding } from './purchase.service';
+import { isOpenFor } from './switches.service';
 
 /**
  * Resale of parts between members. The buyer pays from their Invest wallet; the seller is credited
@@ -30,8 +31,7 @@ const fmt = (n: number) => n.toLocaleString('fr-FR');
 const label = (n: number) => `${n} part${n > 1 ? 's' : ''}`;
 const KEY = /^[A-Za-z0-9_-]{8,100}$/;
 
-export const resaleOpenFor = (userId: string) =>
-    config.resale.mode === 'on' || (config.resale.mode === 'allowlist' && config.sales.allowlist.has(userId));
+export const resaleOpenFor = (userId: string) => isOpenFor('resale', userId);
 const assertOpen = (userId: string) => {
     if (!resaleOpenFor(userId)) throw new AppError('La revente de parts n’est pas encore ouverte.', 423, 'RESALE_CLOSED');
 };

@@ -7,8 +7,10 @@ import { Button, EmptyState, Metric, PageHeader, Panel, PanelBody, PanelHeader, 
 import {
     DetailList, Money, StatusBadge, TodoAction, TodoPanel, count, formatMoney, formatNumber, plural, type TodoItem,
 } from '../components/moduleKit';
-import { ACCOUNT_STATUS, MODE_LABELS, PAYOUT_MODE_LABELS, formatFrancs, shareTitle } from '../components/invest/labels';
+import { ACCOUNT_STATUS, PAYOUT_MODE_LABELS, formatFrancs, shareTitle } from '../components/invest/labels';
 import { LoadError, PartsProgress } from '../components/invest/shared';
+import SwitchesPanel from '../components/invest/SwitchesPanel';
+import { usePermission } from '../hooks/usePermission';
 import { getInvestOverview, listInvestAccounts, type InvestAccount, type InvestOverview, type InvestSettings } from '../services/adminInvestApi';
 
 /** What waits for an admin, the urgent first. */
@@ -64,15 +66,13 @@ function SettingsPanel({ s }: { s: InvestSettings }) {
     const resale = s.resale;
     return (
         <Panel>
-            <PanelHeader title="Réglages du service" description="Pour information : ces réglages se changent sur le serveur, pas ici." />
+            <PanelHeader title="Autres réglages" description="Pour information : ceux-ci se changent sur le serveur, pas ici." />
             <PanelBody>
                 <DetailList items={[
-                    ['Ventes', s.sales === 'allowlist' ? `${MODE_LABELS.allowlist} (${formatNumber(s.allowlisted)})` : s.sales === 'on' ? 'Ouvertes à tous' : 'Fermées'],
                     ['Partage des revenus', PAYOUT_MODE_LABELS[s.payouts]],
                     ['Attente avant de partager une commission', count(s.maturityDays, 'jour')],
                     ['Transferts vers le solde SBC', s.transfers ? `Ouverts, à partir de ${formatMoney(s.minTransfer)}` : 'Fermés'],
-                    ['Revente entre membres', MODE_LABELS[resale.mode]],
-                    resale.mode !== 'off' && ['Règles de la revente', `Après ${count(resale.holdDays, 'jour')}, frais de ${formatNumber(resale.feePct, 2)} %, prix entre ${formatNumber(resale.minPct)} % et ${formatNumber(resale.maxPct)} % du prix d’origine`],
+                    ['Règles de la revente', `Après ${count(resale.holdDays, 'jour')}, frais de ${formatNumber(resale.feePct, 2)} %, prix entre ${formatNumber(resale.minPct)} % et ${formatNumber(resale.maxPct)} % du prix d’origine`],
                 ]} />
             </PanelBody>
         </Panel>
@@ -82,6 +82,7 @@ function SettingsPanel({ s }: { s: InvestSettings }) {
 /** SBC Invest (/sbc-invest): the figures, what waits for an admin, the accounts. */
 export default function SbcInvestPage() {
     const navigate = useNavigate();
+    const canWrite = usePermission('invest') === 'write';
     const overview = useQuery({ queryKey: ['invest', 'overview'], queryFn: getInvestOverview });
     const list = useQuery({ queryKey: ['invest', 'accounts'], queryFn: listInvestAccounts });
     const o = overview.data;
@@ -126,6 +127,7 @@ export default function SbcInvestPage() {
                             </>
                         ) : Array.from({ length: 4 }, (_, i) => <Skeleton key={i} className="h-28" />)}
                     </div>
+                    {o && <SwitchesPanel settings={o.settings} canWrite={canWrite} />}
                 </>
             )}
 

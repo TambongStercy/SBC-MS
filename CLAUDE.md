@@ -2202,8 +2202,11 @@ Impact Challenge (tombola-service `/api/challenges`) is untouched until v2 repla
 
 Members buy parts of an SBC account created by the admin; the commissions that account earns
 are shared among the holders. API contract: `docs/invest/CONTRACT.md`. Plan (French, for validation): Claude Doc « SBC Invest —
-plan de la fonctionnalité ». **Sales stay off on prod (`INVEST_SALES_MODE=off`) until the legal
-opinion (AMF-UMOA / COSUMAF) and Rufus's go.**
+plan de la fonctionnalité ». **On prod since 2026-12-16; sales opened to every member on the user's
+decision the same day.** Sales and resale are opened and closed by an admin: « SBC Invest » →
+« Ouverture aux membres » (`POST /admin/settings/sales|resale`, admin code, `invest_settings`,
+`services/switches.service.ts`). The .env modes below only count until an admin has chosen; then the
+admin's choice wins, and changing the .env does nothing.
 - **Service:** `invest-service`, pm2 `invest-service` 3014 / `invest-preprod` 6014, DB `sbc_invest`
   / `sbc_invest_preprod`, health `/health`. Gateway `/api/invest/*` (`INVEST_SERVICE_URL`), admin
   routes `/api/invest/admin/*` = module `invest`; `/api/invest/internal/*` is refused at the
