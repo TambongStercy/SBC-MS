@@ -130,7 +130,7 @@ module.exports = {
     },
     {
       // SBC Invest (DB sbc_invest): parts of an SBC account sharing its commissions.
-      // Sales and resale are opened and closed from the admin (services/switches.service.ts).
+      // Sales stay off (INVEST_SALES_MODE=off) until the legal opinion and Rufus's go.
       name: 'invest-service',
       cwd: './invest-service',
       script: 'dist/server.js',
