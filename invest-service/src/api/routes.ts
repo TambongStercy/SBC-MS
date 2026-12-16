@@ -12,6 +12,7 @@ import * as dist from '../services/distribution.service';
 import * as life from '../services/lifecycle.service';
 import * as purchases from '../services/purchase.service';
 import * as resale from '../services/resale.service';
+import * as revenue from '../services/revenue.service';
 import * as wallet from '../services/wallet.service';
 import { AuthedRequest, requireAdmin, requireAdminStepUp, requireService, requireUser } from './auth';
 
@@ -132,6 +133,8 @@ export function routes(): Router {
         res.status(201);
         return out;
     }));
+    M.get('/accounts/:id/revenue', h(async (req) => revenue.partRevenue(member(req), req.params.id, req.query)));
+    M.get('/me/revenue', h(async (req) => revenue.myRevenue(member(req), req.query)));
     M.get('/me/holdings', h(async (req) => purchases.myHoldings(member(req))));
     M.get('/me/purchases', h(async (req) => purchases.myPurchases(member(req), req.query)));
     M.get('/me/purchases/:id', h(async (req) => purchases.myPurchase(member(req), req.params.id)));

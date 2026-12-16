@@ -13,6 +13,7 @@ import {
     isRefusal, spendFromBalance, verifyMemberCode, walletSpend, walletSpendRefund,
 } from './clients';
 import { costOf, purchaseEvent } from './earnings.service';
+import { trendOf } from './revenue.service';
 
 const log = childLogger('Purchases');
 
@@ -447,7 +448,8 @@ export const listForMembers = async (userId: string) => {
         .sort({ openedAt: -1 }).limit(50).lean();
     // Holders keep the menu entry of the app once the sales stop.
     const holder = !!(await InvestHolding.exists({ userId: new Types.ObjectId(userId), parts: { $gt: 0 } }));
-    return { salesOpen: salesOpenFor(userId), holder, accounts: rows.map((a) => presentPublic(a as IInvestAccount)) };
+    const trends = await Promise.all(rows.map((a) => trendOf(a._id).catch(() => null))); // a curve missing never hides an account
+    return { salesOpen: salesOpenFor(userId), holder, accounts: rows.map((a, i) => ({ ...presentPublic(a as IInvestAccount), trend: trends[i] })) };
 };
 
 /** What one part earned at each distribution already paid (facts, never a promise). */

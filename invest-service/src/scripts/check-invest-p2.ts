@@ -451,9 +451,45 @@ async function main() {
     check('what holders received is what the distribution says', total === big.totals.holders, `${total}`);
     await okBooks('3,000 holders', C.id);
 
+    // ------------- revenue over time (the member app's charts) -------------
+    {
+        const rev = require('../services/revenue.service');
+        const R = await newAccount({ totalParts: 10, sbcCutPct: 10 });
+        const [old, late, none] = [member(), member(), member()];
+        await buy(old, R.id, 3); await buy(late, R.id, 2);
+        const ago = (d: number) => new Date(Date.now() - d * 86_400_000);
+        await M.InvestAccount.collection.updateOne({ _id: new mongoose.Types.ObjectId(R.id) }, { $set: { openedAt: ago(100), createdAt: ago(100), syncCursorAt: null } }); // createdAt is immutable for mongoose
+        await M.InvestPartEvent.updateOne({ accountId: R.id, userId: old }, { $set: { at: ago(90) } });
+        await M.InvestPartEvent.updateOne({ accountId: R.id, userId: late }, { $set: { at: ago(20) } });
+        earn(R.userId, 1000, 'XAF', ago(80)); earn(R.userId, 1000, 'XAF', ago(45)); earn(R.userId, 1000, 'XAF', ago(10)); // 90 F a part each
+        const of = async (u: string, q: string) => { rev.clearRevenueCache(); return (await api.get(`/me/revenue?${q}`, as(u))).data.data; };
+        const d0 = (await prepare(R.id)).data.data;
+        let o = await of(old, 'period=all'), l = await of(late, `period=all&accountId=${R.id}`);
+        check('chart: the first holder has every commission', o.total === 810 && o.waiting === 810, [o.total, o.waiting]);
+        check('chart: a late buyer has nothing from before their purchase', l.total === 180 && l.points.every((x: any) => x.amount === 0 || new Date(x.at) > ago(20)), [l.total, l.points.filter((x: any) => x.amount)]);
+        await approve(d0._id);
+        check('the sharing pays exactly what the charts show', w(old).INVEST === 810 && w(late).INVEST === 180, [w(old).INVEST, w(late).INVEST]);
+        o = await of(old, 'period=all');
+        check('chart: nothing waits once shared', o.total === 810 && o.waiting === 0, [o.total, o.waiting]);
+        const m1m = await of(old, 'period=1m'), m3m = await of(old, 'period=3m');
+        check('chart: one month, by day', m1m.step === 'day' && m1m.points.length === 30 && m1m.total === 270 && m1m.previous === 270, [m1m.points.length, m1m.total, m1m.previous]);
+        check('chart: three months, by week, the running total ends on the total', m3m.step === 'week' && m3m.total === 810 && m3m.points[m3m.points.length - 1].total === 810 && m3m.previous === null, [m3m.points.length, m3m.total, m3m.previous]);
+        check('chart: one year, by month', (await of(old, 'period=1y')).step === 'month' && (await of(old, 'period=1y')).total === 810);
+        check('chart: unknown period refused', (await api.get('/me/revenue?period=2m', as(old))).status === 400);
+        check('chart: a member without parts gets zeros', (await of(none, 'period=3m')).total === 0);
+        earn(R.userId, 500, 'XAF'); await sleep(5);
+        await require('../services/earnings.service').syncCommissions(new mongoose.Types.ObjectId(R.id));
+        rev.clearRevenueCache();
+        const part = (await api.get(`/accounts/${R.id}/revenue?period=all`, as(none))).data.data;
+        check('chart: one part of the account, what waits given apart', part.total === 315 && part.waiting === 45, [part.total, part.waiting]);
+        const row = (await api.get('/accounts', as(none))).data.data.accounts.find((x: any) => x._id === R.id);
+        check('list: 30-day figure and curve of one part', row.trend.last30 === 135 && row.trend.points.length === 12 && row.trend.points[11] === 315, row.trend);
+        await approve((await prepare(R.id)).data.data._id);
+    }
+
     // ------------- 10. admin reads -------------
     const ov = (await api.get('/admin/overview', adminTok)).data.data;
-    check('overview', ov.totals.accounts === 3 && ov.totals.resales === 2 && ov.totals.resaleFees === 48 + 24, ov.totals);
+    check('overview', ov.totals.accounts === 4 && ov.totals.resales === 2 && ov.totals.resaleFees === 48 + 24, ov.totals);
     const pg = (await api.get(`/admin/accounts/${A.id}`, adminTok)).data.data;
     check('account page', pg.distributed.count >= 7 && pg.checks.length > 0 && pg.monthly.length >= 1);
     check('audit', (await api.get(`/admin/audit?accountId=${A.id}&scope=admin`, adminTok)).data.data.entries.some((e: any) => e.action === 'account.closed_early'));
