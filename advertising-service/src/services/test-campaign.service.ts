@@ -1,6 +1,6 @@
 import { Types } from 'mongoose';
 import CampaignModel, { CampaignStatus, ICampaign } from '../database/models/campaign.model';
-import CampaignParticipationModel, { ParticipationStatus, DayStatus, IDayProof } from '../database/models/campaign-participation.model';
+import CampaignParticipationModel, { ParticipationStatus, DayStatus, IDayProof, ICampaignParticipation } from '../database/models/campaign-participation.model';
 import ManualVerificationModel, { ManualVerificationStatus } from '../database/models/manual-verification.model';
 import DiffuseurProfileModel from '../database/models/diffuseur-profile.model';
 import { newLandingPageSlug, newTrackingCode } from './campaign.service';
@@ -22,6 +22,57 @@ const zeroRateDays = (): IDayProof[] =>
         ratePerView: 0,
         earnedAmount: 0,
     }));
+
+/**
+ * Puts a test run back on day 1 with nothing recorded. Does not save.
+ *
+ * KEEPS the tracking code. The code lives in a status the diffuseur may already
+ * have posted and we cannot edit — regenerating it turned their live link into a
+ * 404 (`/s/<oldcode>` no longer resolves). The test campaign has no payout, so
+ * merging any old clicks into the new run is harmless; a permanently-resolvable
+ * link is what matters.
+ */
+const wipeTestRun = (participation: ICampaignParticipation): void => {
+    participation.acceptedAt = undefined;
+    participation.startedAt = undefined;
+    participation.completedAt = undefined;
+    participation.day1Deadline = undefined;
+    participation.completionDeadline = undefined;
+    participation.days = zeroRateDays();
+    participation.uniqueViews = 0;
+    participation.repeatViews = 0;
+    participation.totalViews = 0;
+    participation.totalEarned = 0;
+};
+
+/**
+ * Expires the recordings of a wiped run.
+ *
+ * The days they were filed against are gone. Left AWAITING_UPLOAD or
+ * PENDING_REVIEW, they sat in the admin queue pointing at days that no longer
+ * exist, where every attempt to validate failed with "Cette participation n'est
+ * pas en cours" and no amount of retrying could work.
+ */
+const expireRecordingsOf = async (participationId: Types.ObjectId, why: string): Promise<void> => {
+    const stranded = await ManualVerificationModel.updateMany(
+        {
+            participationId,
+            status: {
+                $in: [
+                    ManualVerificationStatus.AWAITING_UPLOAD,
+                    ManualVerificationStatus.PENDING_REVIEW,
+                ],
+            },
+        },
+        { $set: { status: ManualVerificationStatus.EXPIRED } },
+    );
+    if (stranded.modifiedCount) {
+        log.info(
+            `Expired ${stranded.modifiedCount} verification(s) for ${why} participation `
+            + `${participationId}: its days were reset`,
+        );
+    }
+};
 
 /** The live test campaign, or null when an admin has not configured one. */
 export const getTestCampaign = async (): Promise<ICampaign | null> =>
@@ -226,50 +277,11 @@ export const offerTestCampaignToNewDiffuseurs = async (): Promise<number> => {
         try {
             const previous = revivableFor.get(String(profile.userId));
             if (previous) {
-                // A clean slate on the same document, but KEEP the tracking code.
-                // The code lives in a status the diffuseur may already have posted
-                // and we cannot edit — regenerating it turned their live link into a
-                // 404 (`/s/<oldcode>` no longer resolves). The test campaign has no
-                // payout, so merging any old clicks into the revived run is harmless;
-                // a permanently-resolvable link is what matters.
+                wipeTestRun(previous);
                 previous.status = ParticipationStatus.OFFERED;
                 previous.offeredAt = new Date();
-                previous.acceptedAt = undefined;
-                previous.startedAt = undefined;
-                previous.completedAt = undefined;
-                previous.day1Deadline = undefined;
-                previous.completionDeadline = undefined;
-                previous.days = zeroRateDays();
-                previous.uniqueViews = 0;
-                previous.repeatViews = 0;
-                previous.totalViews = 0;
-                previous.totalEarned = 0;
                 await previous.save();
-
-                // The days this participation had are gone, so any recording still
-                // attached to them refers to something that no longer exists.
-                // Leaving them AWAITING_UPLOAD or PENDING_REVIEW put them in the
-                // admin queue pointing at an OFFERED participation, where every
-                // attempt to validate failed with "Cette participation n'est pas
-                // en cours" and no amount of retrying could work.
-                const stranded = await ManualVerificationModel.updateMany(
-                    {
-                        participationId: previous._id,
-                        status: {
-                            $in: [
-                                ManualVerificationStatus.AWAITING_UPLOAD,
-                                ManualVerificationStatus.PENDING_REVIEW,
-                            ],
-                        },
-                    },
-                    { $set: { status: ManualVerificationStatus.EXPIRED } },
-                );
-                if (stranded.modifiedCount) {
-                    log.info(
-                        `Expired ${stranded.modifiedCount} verification(s) for revived participation `
-                        + `${previous._id}: its days were reset`,
-                    );
-                }
+                await expireRecordingsOf(previous._id, 'revived');
             } else {
                 await CampaignParticipationModel.create({
                     campaignId: campaign._id,
@@ -295,6 +307,74 @@ export const offerTestCampaignToNewDiffuseurs = async (): Promise<number> => {
 
     if (created) log.info(`Offered the test campaign to ${created} new diffuseur(s)`);
     return created;
+};
+
+/**
+ * The diffuseur starts their test campaign over, from day 1, now (Rufus,
+ * 2026-12-17: « une option pour reprendre la campagne test à zéro »).
+ *
+ * Without it, a run that went wrong (status posted without the link, status
+ * expired before verification, a refused day) could only wait out its deadline —
+ * acceptance + 1 day + grace, four days — for the forfeit sweep to offer it again.
+ *
+ * Costs nothing to anyone: the test campaign pays nothing, holds no annonceur's
+ * views, and its forfeits carry no trust penalty either. Refused:
+ *  - once every day is verified: the measurement is taken and only waits for the
+ *    status to expire; wiping it would let anyone re-roll their audience figure;
+ *  - while a recording is in review: an admin is about to decide that very day.
+ * A status posted before the restart does not count for the new day 1 (its window
+ * opens now), so the diffuseur posts again.
+ */
+export const restartTestRun = async (
+    participationId: Types.ObjectId,
+    diffuseurUserId: Types.ObjectId,
+): Promise<ICampaignParticipation> => {
+    const participation = await CampaignParticipationModel.findOne({
+        _id: participationId,
+        diffuseurUserId,
+    });
+    if (!participation) throw new AppError('Participation introuvable.', 404);
+
+    const campaign = await CampaignModel.findById(participation.campaignId)
+        .select('isTestCampaign status')
+        .lean();
+    if (!campaign?.isTestCampaign) {
+        throw new AppError('Seule la campagne test peut être recommencée.', 400);
+    }
+    if (campaign.status !== CampaignStatus.ACTIVE) {
+        throw new AppError("Cette campagne test n'est plus active.", 409);
+    }
+    if (participation.status !== ParticipationStatus.IN_PROGRESS) {
+        throw new AppError("Cette campagne test n'est pas en cours.", 400);
+    }
+    if (participation.days.every(d => d.status === DayStatus.VERIFIED)) {
+        throw new AppError(
+            'Votre campagne test est déjà validée. Elle se termine toute seule quand votre statut expire.',
+            409,
+        );
+    }
+
+    const inReview = await ManualVerificationModel.exists({
+        participationId: participation._id,
+        status: ManualVerificationStatus.PENDING_REVIEW,
+    });
+    if (inReview) {
+        throw new AppError(
+            "Votre vidéo est en cours de vérification par l'équipe SBC. Attendez sa réponse avant de recommencer.",
+            409,
+        );
+    }
+
+    const now = new Date();
+    wipeTestRun(participation);
+    participation.acceptedAt = now;
+    participation.startedAt = now;
+    openParticipation(participation, now);
+    await participation.save();
+    await expireRecordingsOf(participation._id, 'restarted');
+
+    log.info(`Test run ${participation._id} restarted from day 1 by diffuseur ${diffuseurUserId}`);
+    return participation;
 };
 
 /**

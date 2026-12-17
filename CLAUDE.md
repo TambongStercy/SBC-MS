@@ -1401,6 +1401,21 @@ are history: their egress lessons still apply, their bucket names do not.
 - **Full copy of the old Google buckets** on the server: `/home/sterling/gcs-mirror/`
   (~95 GB, verified file-for-file 2026-11-01). `upload-r2.sh` there pushed it to R2.
 
+### Ads Network: a diffuseur can restart the test campaign (2026-12-17, Rufus)
+
+« Recommencer la campagne test à zéro » on the in-progress test card (SBC-WEB-UI) calls
+`POST /api/advertising/diffuseurs/participations/:id/restart-test` (`restartTestRun`).
+- **What it does:** the run goes back to day 1, opened now, with a fresh 24 h. The tracking
+  code is kept. Recordings still waiting for upload are expired. No trust penalty.
+- **Refused:** a paid campaign; a run not in progress; a run whose days are all verified (the
+  measurement is taken; re-rolling it would game the audience figure); while a recording is in
+  review (409).
+- **Old statuses:** a status posted before the restart does not count (day 1's window opens at
+  the restart), so the diffuseur posts again.
+- Before this, a run gone wrong waited acceptance + 1 day + 3 grace days for the forfeit sweep,
+  then the automatic re-offer.
+- Check: `src/scripts/check-test-campaign.ts`.
+
 ### Ads Network: replacing a live campaign's creative goes through review
 
 A live (active/paused) campaign's `mediaFileId` cannot be edited directly.
