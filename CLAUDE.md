@@ -944,6 +944,14 @@ Design, look-back figures, deploy: `docs/security-plan/phase4-risk.md`. pm2 `ris
     `dormancy.lastSignInAt`), so it can fire from late December 2026 at the earliest. It files a
     `multi_account` case.
   - Score 40 = `require_code`, 70 = `hold`.
+  - **A pair alone is reported, not held (SBC, 2026-12-17):** in a group of exactly 2 accounts
+    linked only by a phone number, with different names, self-referral counts 30 and the shared
+    payout number 10 (40, under the hold); the cases still reach support as warnings
+    (`details.pairAlone`). It is usually two people: a sponsor who paid for, or receives the
+    withdrawals of, a recruit, or a couple on one MoMo. The same name (same words in any order,
+    or a 2-word name inside the other; a shared family name alone is not enough), a shared
+    device, or 3 accounts or more hold as before. Names are read with the facts, never stored.
+    Preprod dry run: 251 → 205 held.
 - **Look-back:** `dist/scripts/lookback.js` (dry run; `--apply`). It only reads the source
   databases. Its cases are sent to support with `alert: false` (new support intake option: filed
   without notifying anyone).

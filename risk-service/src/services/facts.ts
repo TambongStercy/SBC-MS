@@ -15,7 +15,7 @@ const USD_TO_XAF = 500;
 const oid = (id: string) => (Types.ObjectId.isValid(id) ? new Types.ObjectId(id) : null);
 
 export async function collectFacts(coll: CollectionOf, opts: { since?: Date | null; scope?: string[] } = {}): Promise<Facts> {
-    const facts: Facts = { identifiers: [], referrals: [], withdrawals: [], commissions: [], countries: new Map(), activity: new Map() };
+    const facts: Facts = { identifiers: [], referrals: [], withdrawals: [], commissions: [], countries: new Map(), activity: new Map(), names: new Map() };
     const known = new Set<string>();
     const scope = opts.scope ? [...new Set(opts.scope)] : null;
     const oids = scope ? scope.map(oid).filter((x): x is Types.ObjectId => !!x) : [];
@@ -23,14 +23,15 @@ export async function collectFacts(coll: CollectionOf, opts: { since?: Date | nu
     const anyId = scope ? { $in: [...oids, ...scope] } : null;
     const date = opts.since ? { createdAt: { $gte: opts.since } } : {};
 
-    // users: profile MoMo, country
+    // users: profile MoMo, country, name (in memory only: a pair alone is held only with the same name)
     const uq = scope ? { _id: { $in: oids } } : {};
-    for await (const u of coll('users', 'users').find(uq, { projection: { momoNumber: 1, country: 1, lastLoginAt: 1, 'dormancy.lastSignInAt': 1 } }).batchSize(5000) as any) {
+    for await (const u of coll('users', 'users').find(uq, { projection: { name: 1, momoNumber: 1, country: 1, lastLoginAt: 1, 'dormancy.lastSignInAt': 1 } }).batchSize(5000) as any) {
         const id = String(u._id);
         known.add(id);
         const seen = [u.lastLoginAt, u.dormancy?.lastSignInAt].map(d => (d ? new Date(d).getTime() : 0)).reduce((a, b) => Math.max(a, b), 0);
         facts.activity!.set(id, { activatedAt: null, lastSignInAt: seen ? new Date(seen) : null });
         if (u.country) facts.countries.set(id, String(u.country).toUpperCase());
+        if (u.name) facts.names!.set(id, String(u.name));
         const k = phoneKey(u.momoNumber);
         if (k) facts.identifiers.push({ kind: 'profile_momo', value: k, userId: id });
     }
