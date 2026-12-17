@@ -84,7 +84,6 @@ async function deliver(userId: string, message: PushMessage, urgent: boolean): P
     return delivered;
 }
 
-/** Saves a notification to the member's in-app list. Never throws. */
 /**
  * Saves a notification to the member's in-app list. Never throws. Returns
  * the tag the push will carry: the sender's, or one made for this entry, so
@@ -152,18 +151,32 @@ export async function sendPushToUser(
     }
 }
 
-/** Sends the pushes held through the night once their time has come. */
+let flushing = false;
+
+/**
+ * Sends the pushes held through the night once their time has come.
+ *
+ * Each one is taken off the queue before it is sent, and one run works at a
+ * time: 8,000 of them take longer than the five minutes between two runs, and
+ * the next run used to read — and send again — those still waiting.
+ */
 export async function flushDuePushes(now: Date = new Date()): Promise<number> {
-    if (!pushEnabled()) return 0;
-    const due = await PendingPushModel.find({ sendAt: { $lte: now } }).limit(5000).lean();
-    for (const p of due) {
-        // A kind turned off during the night stays off.
-        if (!(await PushPreferenceModel.exists({ userId: p.userId, disabled: p.category }))) {
-            await deliver(String(p.userId), p.message as PushMessage, false).catch(() => 0);
+    if (!pushEnabled() || flushing) return 0;
+    flushing = true;
+    let sent = 0;
+    try {
+        for (;;) {
+            const p = await PendingPushModel.findOneAndDelete({ sendAt: { $lte: now } }, { sort: { sendAt: 1 } }).lean();
+            if (!p) return sent;
+            sent++;
+            // A kind turned off during the night stays off.
+            if (!(await PushPreferenceModel.exists({ userId: p.userId, disabled: p.category }))) {
+                await deliver(String(p.userId), p.message as PushMessage, false).catch(() => 0);
+            }
         }
-        await PendingPushModel.deleteOne({ _id: p._id });
+    } finally {
+        flushing = false;
     }
-    return due.length;
 }
 
 /** Everyone with at least one device. For announcements. */

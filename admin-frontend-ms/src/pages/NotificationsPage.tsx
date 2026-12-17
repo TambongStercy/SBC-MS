@@ -9,7 +9,7 @@ import { Button, EmptyState, PageHeader, Panel, PanelBody, PanelHeader } from '.
  * Notifications: the server's WhatsApp connection (module `whatsapp`) and the
  * way to the push announcements (module `notifications`). The old "Send
  * Notification" form was a mock (it said "sent" and sent nothing), so
- * announcements go through Annonces push, which really sends.
+ * announcements go through Annonces, which really sends.
  */
 export default function NotificationsPage() {
     return (
@@ -41,7 +41,7 @@ export default function NotificationsPage() {
             </Can>
 
             <Panel>
-                <PanelHeader title="Annonces push" description="Une notification sur le téléphone des membres, à tous ou à un groupe (pays, abonnement, sexe)." />
+                <PanelHeader title="Annonces" description="Une fenêtre dans l’application et une notification sur le téléphone, à tous ou à un groupe (pays, abonnement, sexe)." />
                 <PanelBody>
                     <Link to="/notifications/push" className="inline-flex min-h-11 items-center gap-1 text-sm font-medium text-primary hover:underline">
                         Voir et envoyer les annonces

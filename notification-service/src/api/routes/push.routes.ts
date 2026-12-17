@@ -9,6 +9,7 @@ import logger from '../../utils/logger';
 import config from '../../config';
 import { dateMatch, readAdminFilters } from '../../utils/admin-filters';
 import { CountryMembersUnavailableError, answerCountryUnavailable, memberIdSetForCountry } from '../../utils/country-members';
+import { forgetActivePopups, popupEnd } from '../../services/announcement-popup.service';
 import { PushMessage, pushEnabled, removeSubscription, saveSubscription, sendPushToUser, usersWithDevices } from '../../services/push.service';
 
 const log = logger.getLogger('PushRoutes');
@@ -193,7 +194,10 @@ router.post('/admin/announce', authenticate, requireAdmin, async (req: Authentic
     const announcement = await PushAnnouncementModel.create({
         by: new mongoose.Types.ObjectId(req.user!.userId), ...message, recipients: audience.length,
         ...(filter ? { filter } : {}), toAll, sendNow,
+        // Every announcement also opens as a popup in the app, unless the admin turned it off.
+        ...(req.body?.popup === false ? {} : { popupUntil: popupEnd(req.body?.popupDays) }),
     });
+    forgetActivePopups();
     // At night an announcement waits for 07:00 (Douala) unless the admin chose to send it now.
     const now = new Date();
     const heldUntil = !sendNow && inQuietHours(now) ? endOfQuietHours(now).toISOString() : null;
@@ -210,6 +214,22 @@ router.post('/admin/announce', authenticate, requireAdmin, async (req: Authentic
         }
         log.info(`Announcement "${message.title}" to ${audience.length} user(s): ${JSON.stringify(counts)}`);
     })().catch(err => log.error(`Announcement push failed: ${err?.message ?? err}`));
+});
+
+/**
+ * Stops an announcement's popup ({ active: false }), or shows it (again) for
+ * `days` more. Members who already closed it do not see it twice.
+ */
+router.post('/admin/announcements/:id/popup', authenticate, requireAdmin, async (req, res) => {
+    if (!mongoose.isValidObjectId(req.params.id) || typeof req.body?.active !== 'boolean') {
+        res.status(400).json({ success: false, message: 'Demande invalide.' });
+        return;
+    }
+    const popupUntil = req.body.active ? popupEnd(req.body.days) : new Date();
+    const updated = await PushAnnouncementModel.findByIdAndUpdate(req.params.id, { $set: { popupUntil } }, { new: true }).lean();
+    forgetActivePopups();
+    if (!updated) { res.status(404).json({ success: false, message: 'Annonce introuvable.' }); return; }
+    res.status(200).json({ success: true, data: { popupUntil } });
 });
 
 export default router;

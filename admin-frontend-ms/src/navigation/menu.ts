@@ -166,7 +166,7 @@ export const MENU: MenuGroup[] = [
       { label: 'Réglages', path: '/settings', icon: Settings01Icon },
       { label: 'Stockage', path: '/storage', icon: HardDriveIcon },
       { label: 'Notifications', path: '/notifications', icon: SentIcon },
-      { label: 'Annonces push', path: '/notifications/push', icon: Megaphone02Icon },
+      { label: 'Annonces', path: '/notifications/push', icon: Megaphone02Icon },
     ],
   },
 ];

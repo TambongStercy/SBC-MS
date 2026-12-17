@@ -14,6 +14,11 @@ export interface IPushAnnouncement extends Document {
     toAll: boolean;
     /** Sent at once even at night (an admin's choice). */
     sendNow: boolean;
+    /** The popup in the member app shows until then; absent = no popup. */
+    popupUntil?: Date;
+    /** Members who closed or opened the popup, and those who opened it. */
+    popupSeen: number;
+    popupOpened: number;
     createdAt: Date;
 }
 
@@ -27,6 +32,9 @@ const PushAnnouncementSchema = new Schema<IPushAnnouncement>(
         filter: { type: Schema.Types.Mixed },
         toAll: { type: Boolean, default: true },
         sendNow: { type: Boolean, default: false },
+        popupUntil: { type: Date, index: true, sparse: true },
+        popupSeen: { type: Number, default: 0 },
+        popupOpened: { type: Number, default: 0 },
     },
     { timestamps: true },
 );
