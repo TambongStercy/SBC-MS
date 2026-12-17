@@ -4,7 +4,8 @@
  *   RISK_MODE off → risk-service never asked; silent → asked with the service
  *   secret, a `hold` answer is logged and refuses nothing; risk-service slow
  *   (300 ms) or down → the withdrawal goes on after ~100 ms.
- * No database: user-service is stubbed, risk-service is a local fake.
+ * No database: user-service is stubbed, risk-service is a local fake, and the member
+ * is taken as having withdrawn 50,000 F before (that rule: check-identity-after-50k.ts).
  *
  *   npx ts-node --transpile-only src/scripts/check-risk-silent.ts
  */
@@ -40,6 +41,8 @@ const main = async () => {
     const paymentService = (await import('../services/payment.service')).default as any;
     const { userServiceClient } = await import('../services/clients/user.service.client');
     (userServiceClient as any).getWithdrawalLock = async () => ({ locked: false });
+
+    paymentService.identityCheckApplies = async () => true;
 
     const asked: { auth?: string; body: any }[] = [];
     let delayMs = 0;

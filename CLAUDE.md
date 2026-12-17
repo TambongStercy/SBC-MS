@@ -955,6 +955,14 @@ Design, look-back figures, deploy: `docs/security-plan/phase4-risk.md`. pm2 `ris
     is already asked.
   - **No answer within `RISK_ENFORCE_TIMEOUT_MS` (1500):** refused (503), never paid blind,
     unless `RISK_FAIL_OPEN=true`.
+  - **Only after one completed withdrawal of 50,000 F or more (SBC, 2026-12-17):** a hold, so the
+    ID + selfie check it asks for, applies only to accounts that already received at least
+    `IDENTITY_CHECK_MIN_WITHDRAWAL_XAF` (payment-service `.env`, default 50000, `0` = every account)
+    in a single withdrawal, before fees; crypto counts at 500 F/USD. Below that, a hold is logged and
+    refuses nothing (member and admin paths), and no `withdrawal_held` case is filed. The withdrawal
+    being asked for does not count, whatever its size. Freezes, bans, the 48 h lock and the
+    identity checks a member asks for (lost phone, lost access) are unchanged.
+    Check: `payment-service/src/scripts/check-identity-after-50k.ts` (local MongoDB).
   - **Each refusal** files a critical `abnormal_behavior` case (`risk:withdrawal_held:<user>:<day>`)
     in support's Fraude queue.
   - **Release:** support « Risque » → « Libérer le compte » (`risk.decide` + reauth, a second
