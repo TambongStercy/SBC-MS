@@ -22,6 +22,13 @@ import { hashOf, tailOf, UnionFind } from './identity';
  *                         Only activations since SIGNIN_TRACKING_SINCE (2026-11-21, the day member
  *                         sign-ins started being recorded) count: older ones have no sign-in data.
  * Score = sum of the rules a member hits; decision from the thresholds.
+ *
+ * A pair alone is reported, not held (SBC, 2026-12-17): a group of exactly 2 accounts
+ * linked only by a phone number, with different names, is usually two people (a sponsor
+ * who paid for, or receives the withdrawals of, a recruit; a couple on one MoMo). There
+ * self_referral counts 30 and shared_payout_number 10 (40 = require_code, under the
+ * hold), and the cases still go to support. A second sign holds as before: the same
+ * name, a shared device, or 3 accounts or more.
  */
 
 export interface Facts {
@@ -33,6 +40,8 @@ export interface Facts {
     countries: Map<string, string>;
     /** first CLASSIQUE/CIBLE activation and last sign-in, per member (inactive_recruits); optional */
     activity?: Map<string, { activatedAt: Date | null; lastSignInAt: Date | null }>;
+    /** account name, per member (a pair alone is held only with the same name); never stored */
+    names?: Map<string, string>;
 }
 
 export interface AnalysisConfig {
@@ -58,7 +67,32 @@ export interface MemberOut { userId: string; groupId: string; groupSize: number;
 /** Accounts listed in a case (the rest are on the member card's linked accounts). */
 const MAX_LISTED = 50;
 
-export const RULE_POINTS = { shared_payout_number: 40, self_referral: 50, multi_account: 20, quick_withdrawal: 10, inactive_recruits: 25 } as const;
+export const RULE_POINTS = {
+    shared_payout_number: 40, self_referral: 50, multi_account: 20, quick_withdrawal: 10, inactive_recruits: 25,
+    /** a pair alone (2 accounts, phone link only, different names): 30 + 10 = 40, under the hold */
+    self_referral_pair: 30, shared_payout_number_pair: 10,
+} as const;
+
+const PAIR_NOTE = '2 comptes seulement, noms différents, pas le même appareil : signalé, retrait non bloqué';
+
+/** The words of a name: lower case, no accents, letters only, 2 letters or more. */
+export function nameWords(raw: unknown): string[] {
+    return String(raw ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z]+/g, ' ').split(' ').filter(w => w.length >= 2);
+}
+
+/**
+ * « Même nom »: the same words whatever their order, or a name of 2 words or more found
+ * whole inside the other (« Ngono Marie » / « Marie Claire Ngono »). A shared family
+ * name alone is not the same name. An empty name is never the same.
+ */
+export function sameName(a: unknown, b: unknown): boolean {
+    const x = new Set(nameWords(a)), y = new Set(nameWords(b));
+    if (!x.size || !y.size) return false;
+    const [small, large] = x.size <= y.size ? [x, y] : [y, x];
+    const inside = [...small].every(w => large.has(w));
+    return inside && (small.size === large.size || small.size >= 2);
+}
 
 export function decide(score: number, t: { requireCode: number; hold: number }): Decision {
     return score >= t.hold ? 'hold' : score >= t.requireCode ? 'require_code' : 'allow';
@@ -99,6 +133,20 @@ export function analyse(f: Facts, cfg: AnalysisConfig) {
         for (const m of g) groupOf.set(m, { id, members: g });
     }
 
+    // ---- pairs alone: 2 accounts, no shared device, different names ----
+    const deviceGroups = new Set<string>();
+    for (const sh of shared) {
+        if (sh.hub || sh.kind !== 'device') continue;
+        const g = groupOf.get(sh.accounts[0]);
+        if (g) deviceGroups.add(g.id);
+    }
+    const pairAlone = new Set<string>();
+    for (const g of groups) {
+        const id = groupOf.get(g[0])!.id;
+        if (g.length === 2 && !deviceGroups.has(id) && !sameName(f.names?.get(g[0]), f.names?.get(g[1]))) pairAlone.add(id);
+    }
+    const isPairAlone = (userId: string) => { const g = groupOf.get(userId); return !!g && pairAlone.has(g.id); };
+
     // ---- referral relations (either direction, levels 1–3) ----
     const related = new Set<string>();
     for (const r of f.referrals) if (r.level >= 1 && r.level <= 3) related.add(`${r.referrer}|${r.referred}`);
@@ -131,15 +179,17 @@ export function analyse(f: Facts, cfg: AnalysisConfig) {
             if (involved.size < 2) continue;
             const ids = [...involved];
             const tail = tailOf(s.value);
-            for (const id of ids) add(id, { rule: 'shared_payout_number', points: RULE_POINTS.shared_payout_number, detail: `Numéro de retrait •••${tail} partagé avec ${ids.length - 1} compte(s) de son parrainage`, caseType: 'shared_payout_number' });
+            const pair = isPairAlone(ids[0]);
+            const detail = `Numéro de retrait •••${tail} partagé avec ${ids.length - 1} compte(s) de son parrainage${pair ? ` (${PAIR_NOTE})` : ''}`;
+            for (const id of ids) add(id, { rule: 'shared_payout_number', points: pair ? RULE_POINTS.shared_payout_number_pair : RULE_POINTS.shared_payout_number, detail, caseType: 'shared_payout_number' });
             const amount = sumWithdrawn(ids);
             const subject = pickSubject(ids);
             cases.push({
                 type: 'shared_payout_number', dedupKey: `risk:shared_payout:${hashOf('payout_number', s.value)}`,
-                severity: ids.length >= 3 || amount >= 100_000 ? 'critical' : 'warning',
-                summary: `Numéro de retrait •••${tail} utilisé par ${ids.length} comptes liés par le parrainage (${amount.toLocaleString('fr-FR')} F retirés).`,
+                severity: pair ? 'warning' : ids.length >= 3 || amount >= 100_000 ? 'critical' : 'warning',
+                summary: `Numéro de retrait •••${tail} utilisé par ${ids.length} comptes liés par le parrainage (${amount.toLocaleString('fr-FR')} F retirés).${pair ? ` ${PAIR_NOTE[0].toUpperCase()}${PAIR_NOTE.slice(1)}.` : ''}`,
                 subject: { userId: subject }, amount, country: f.countries.get(subject),
-                details: { numberTail: tail, accounts: ids.slice(0, MAX_LISTED), accountCount: ids.length, withdrawn: amount },
+                details: { numberTail: tail, accounts: ids.slice(0, MAX_LISTED), accountCount: ids.length, withdrawn: amount, pairAlone: pair },
             });
         }
     }
@@ -154,13 +204,14 @@ export function analyse(f: Facts, cfg: AnalysisConfig) {
             for (let i = 0; i < g.length; i++) for (let j = i + 1; j < g.length; j++) if (isRelated(g[i], g[j])) pairs.push([g[i], g[j]]);
             if (pairs.length) {
                 const ids = [...new Set(pairs.flat())];
-                for (const m of ids) add(m, { rule: 'self_referral', points: RULE_POINTS.self_referral, detail: `Parrain et filleul dans le même groupe de comptes liés (${g.length} comptes)`, caseType: 'self_referral' });
+                const pair = pairAlone.has(id);
+                for (const m of ids) add(m, { rule: 'self_referral', points: pair ? RULE_POINTS.self_referral_pair : RULE_POINTS.self_referral, detail: `Parrain et filleul dans le même groupe de comptes liés (${g.length} comptes${pair ? ` ; ${PAIR_NOTE}` : ''})`, caseType: 'self_referral' });
                 cases.push({
                     type: 'self_referral', dedupKey: `risk:self_referral:${id}`,
-                    severity: pairs.length >= 2 || amount >= 100_000 ? 'critical' : 'warning',
-                    summary: `${pairs.length} lien(s) parrain–filleul entre des comptes qui partagent un numéro ou un appareil (${g.length} comptes, ${amount.toLocaleString('fr-FR')} F retirés).`,
+                    severity: pair ? 'warning' : pairs.length >= 2 || amount >= 100_000 ? 'critical' : 'warning',
+                    summary: `${pairs.length} lien(s) parrain–filleul entre des comptes qui partagent un numéro ou un appareil (${g.length} comptes, ${amount.toLocaleString('fr-FR')} F retirés).${pair ? ` ${PAIR_NOTE[0].toUpperCase()}${PAIR_NOTE.slice(1)}.` : ''}`,
                     subject: { userId: subject }, amount, country: f.countries.get(subject),
-                    details: { groupId: id, accounts: g.slice(0, MAX_LISTED), accountCount: g.length, pairs: pairs.slice(0, MAX_LISTED), pairCount: pairs.length },
+                    details: { groupId: id, accounts: g.slice(0, MAX_LISTED), accountCount: g.length, pairs: pairs.slice(0, MAX_LISTED), pairCount: pairs.length, pairAlone: pair },
                 });
             }
         }
@@ -255,6 +306,7 @@ export function analyse(f: Facts, cfg: AnalysisConfig) {
             identifiersShared: shared.length, hubs: shared.filter(s => s.hub).length, groups: groups.length,
             largestGroup: groups.reduce((m, g) => Math.max(m, g.length), 0),
             sharedPayoutNumbers,
+            pairsAlone: pairAlone.size,
             accountsOnSharedPayoutNumbers: [...reasons.values()].filter(l => l.some(r => r.rule === 'shared_payout_number')).length,
             withdrawnOnSharedPayoutNumbers: cases.filter(c => c.type === 'shared_payout_number').reduce((s, c) => s + c.amount, 0),
             byDecision: members.reduce((o, m) => ({ ...o, [m.decision]: (o[m.decision] ?? 0) + 1 }), {} as Record<string, number>),

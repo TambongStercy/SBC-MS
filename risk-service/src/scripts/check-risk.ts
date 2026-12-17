@@ -68,10 +68,11 @@ const main = async () => {
         ],
         commissions: [{ userId: 'F', amount: 5000, at: t(0) }],
         countries: new Map([['A', 'CM'], ['B', 'CM'], ['C', 'BJ']]),
+        names: new Map([['A', 'Jean Ndi'], ['B', 'NDI Jéan']]),
     });
     const r = analyse(facts(), cfg);
     const m = (id: string) => r.members.find(x => x.userId === id);
-    check('A and B: shared withdrawal number in their referral tree (40) + self-referral (50) → hold', m('A')?.score === 90 && m('A')?.decision === 'hold' && m('B')?.decision === 'hold', JSON.stringify(m('A')?.reasons.map(x => x.rule)));
+    check('A and B (same name, other order and accents): shared withdrawal number in their referral tree (40) + self-referral (50) → hold', m('A')?.score === 90 && m('A')?.decision === 'hold' && m('B')?.decision === 'hold', JSON.stringify(m('A')?.reasons.map(x => x.rule)));
     check('C, D (paid with it) and E (profile MoMo) linked by one number → multi_account 20 → allow', m('C')?.score === RULE_POINTS.multi_account && m('E')?.groupSize === 3 && m('C')?.decision === 'allow');
     check('a number shared by 60 accounts is a hub and links nothing (sponsor + recruit there are not flagged)', !m('hub0') && r.stats.hubs === 1);
     check('X and Y share a number but are not related: grouped, no rule, allow', m('X')?.score === 0 && m('X')?.groupSize === 2);
@@ -106,6 +107,42 @@ const main = async () => {
         check('inactive_recruits can be disabled', !offIr.members.some(m => m.userId === 'SP1'));
     }
 
+
+    // ---- a pair alone is reported, not held (SBC, 2026-12-17) ----
+    {
+        const { sameName } = await import('../services/analysis');
+        check('sameName: order, accents and case ignored; 2+ words inside a longer name; a shared family name alone is not the same',
+            sameName('Jean Ndi', 'NDI Jéan') && sameName('Ngono Marie', 'Marie Claire Ngono') && sameName('Paul', 'paul')
+            && !sameName('Ngono Marie', 'Ngono Paul') && !sameName('Ngono', 'Ngono Paul') && !sameName('', '') && !sameName(undefined, 'Paul'));
+        const pairFacts = (opts: { names: [string, string]; device?: boolean; third?: boolean }) => ({
+            identifiers: [
+                { kind: 'payout_number' as const, value: '699000001', userId: 'P' },
+                { kind: 'payout_number' as const, value: '699000001', userId: 'Q' },
+                ...(opts.device ? [{ kind: 'device' as const, value: 'dev-1', userId: 'P' }, { kind: 'device' as const, value: 'dev-1', userId: 'Q' }] : []),
+                ...(opts.third ? [{ kind: 'profile_momo' as const, value: '699000001', userId: 'R' }] : []),
+            ],
+            referrals: [{ referrer: 'P', referred: 'Q', level: 1 }],
+            withdrawals: [{ userId: 'P', amount: 150000, at: t(30), completed: true }],
+            commissions: [], countries: new Map([['P', 'CM'], ['Q', 'CM']]),
+            names: new Map([['P', opts.names[0]], ['Q', opts.names[1]], ['R', 'Troisième Compte']]),
+        });
+        const pa = analyse(pairFacts({ names: ['Ngono Marie', 'Ngono Paul'] }), cfg);
+        const pm = (id: string) => pa.members.find(x => x.userId === id);
+        check('pair alone (2 accounts, number only, different names): 30 + 10 = 40 → require_code, not hold',
+            pm('P')?.score === 40 && pm('P')?.decision === 'require_code' && pm('Q')?.decision === 'require_code'
+            && pm('P')!.reasons.every(x => /signalé, retrait non bloqué/.test(x.detail)) && pa.stats.pairsAlone === 1, JSON.stringify(pm('P')?.reasons));
+        check('pair alone: both cases still go to support, as warnings marked pairAlone (even above 100,000 F)',
+            pa.cases.length === 2 && pa.cases.every(c => c.severity === 'warning' && (c.details as any).pairAlone === true && /retrait non bloqué/.test(c.summary)), JSON.stringify(pa.cases.map(c => [c.type, c.severity])));
+        const dev = analyse(pairFacts({ names: ['Ngono Marie', 'Ngono Paul'], device: true }), cfg);
+        check('pair on the same device → 90 → hold, critical case', dev.members.find(x => x.userId === 'P')?.decision === 'hold' && dev.members.find(x => x.userId === 'P')?.score === 90 && dev.cases.some(c => c.severity === 'critical') && dev.stats.pairsAlone === 0);
+        const same = analyse(pairFacts({ names: ['Marie Ngono', 'ngono marie'] }), cfg);
+        check('pair with the same name → hold', same.members.find(x => x.userId === 'Q')?.decision === 'hold');
+        const three = analyse(pairFacts({ names: ['Ngono Marie', 'Ngono Paul'], third: true }), cfg);
+        check('3 accounts on the number → self-referral 50 + shared 40 + multi-account 20 → hold', three.members.find(x => x.userId === 'P')?.score === 110 && three.members.find(x => x.userId === 'P')?.decision === 'hold');
+        const noNames = analyse({ ...pairFacts({ names: ['', ''] }), names: undefined }, cfg);
+        check('names unknown → treated as different (pair alone, not held)', noNames.members.find(x => x.userId === 'P')?.decision === 'require_code');
+    }
+
     const off = analyse(facts(), { ...cfg, disabledRules: new Set(['self_referral']) });
     check('RISK_DISABLED_RULES=self_referral → A scores 40 → require_code', off.members.find(x => x.userId === 'A')?.score === 40 && off.members.find(x => x.userId === 'A')?.decision === 'require_code');
 
@@ -116,8 +153,8 @@ const main = async () => {
     await Promise.all([users.dropDatabase(), payment.dropDatabase(), mongoose.connection.dropDatabase()]);
     const [p, f, g, h] = [new Types.ObjectId(), new Types.ObjectId(), new Types.ObjectId(), new Types.ObjectId()];
     await users.collection('users').insertMany([
-        { _id: p, name: 'Parrain', country: 'cm', momoNumber: '237690000001' },
-        { _id: f, name: 'Filleul', country: 'CM', momoNumber: '670000002' },
+        { _id: p, name: 'Paul Mbarga', country: 'cm', momoNumber: '237690000001' },
+        { _id: f, name: 'MBARGA Paul', country: 'CM', momoNumber: '670000002' },
         { _id: g, name: 'Autre', country: 'BJ' },
         { _id: h, name: 'Sans lien', country: 'CI' },
     ]);
@@ -136,7 +173,7 @@ const main = async () => {
     check('dry run: finds the shared number between parrain and filleul, writes nothing', dry.result.stats.sharedPayoutNumbers === 1 && (await RiskMemberModel.countDocuments()) === 0);
     const run1 = await runLookback({ usersUri: USERS, paymentUri: PAYMENT, since: null, apply: true, cases: true, log: quiet });
     const pm = await RiskMemberModel.findOne({ userId: String(p) }).lean() as any;
-    check('--apply: parrain scored 90 (hold), country upper-cased', pm?.score === 90 && pm?.decision === 'hold' && pm?.country === 'CM', `${pm?.score} ${pm?.country}`);
+    check('--apply: parrain scored 90 (hold: same name as the filleul, read from users), country upper-cased', pm?.score === 90 && pm?.decision === 'hold' && pm?.country === 'CM', `${pm?.score} ${pm?.country}`);
     check('G (failed withdrawal) and H linked by the number that paid: grouped, allow', (await RiskMemberModel.findOne({ userId: String(g) }).lean() as any)?.groupSize === 2);
     const idents = await IdentifierModel.find().lean() as any[];
     check('identifiers in the risk DB (every one, shared or not) carry no full number', idents.filter(i => i.count >= 2).length === 2 && !JSON.stringify(idents).includes('699112233') && idents.some(i => i.tail === '233'));
