@@ -37,7 +37,8 @@ import {
     OPEN_WITHDRAWAL_STATUSES, COMPLETABLE_STATUSES,
 } from './withdrawal-lifecycle';
 import { openSupportCase } from './clients/support.service.client';
-import { askRisk, riskEnforceTimeoutMs, riskEvent, riskFailOpen, riskMode } from './clients/risk.service.client';
+import { CurrencyConverter } from '../config/crypto-pricing';
+import { askRisk, identityCheckMinXaf, riskEnforceTimeoutMs, riskEvent, riskFailOpen, riskMode } from './clients/risk.service.client';
 import { failureFromError, failureFromProviderResult } from '../utils/payment-failure';
 import { checkPayinNumber, numberCheckMode } from '../utils/payin-number';
 import { memberFailureText } from '../utils/member-failure-text';
@@ -699,11 +700,42 @@ class PaymentService {
     }
 
     /**
+     * SBC, 2026-12-17: the fraud engine's hold, and so the ID + selfie it asks for, only
+     * concerns accounts that already completed one withdrawal of at least
+     * IDENTITY_CHECK_MIN_WITHDRAWAL_XAF (50,000 F by default; 0 = every account).
+     * The amount is what the member received, before fees: XAF rows hold amount + fee, USD
+     * (crypto) rows the amount alone. Admin direct payouts carry the admin's id: not counted.
+     * A failed read counts as concerned, so the hold is kept.
+     */
+    private async identityCheckApplies(userId: string | Types.ObjectId): Promise<boolean> {
+        const min = identityCheckMinXaf();
+        if (min <= 0) return true;
+        try {
+            return !!(await TransactionModel.exists({
+                userId: new Types.ObjectId(userId.toString()),
+                type: TransactionType.WITHDRAWAL,
+                status: TransactionStatus.COMPLETED,
+                deleted: { $ne: true },
+                'metadata.adminDirectPayout': { $ne: true },
+                $or: [
+                    // Half a franc of tolerance: fees are stored with decimals.
+                    { currency: Currency.XAF, amount: { $gte: min }, $expr: { $gte: [{ $subtract: ['$amount', { $ifNull: ['$fee', 0] }] }, min - 0.5] } },
+                    { currency: Currency.USD, amount: { $gte: min / CurrencyConverter.usdToXafWithdrawal(1) } },
+                ],
+            }));
+        } catch (error: any) {
+            log.error(`Past withdrawals of user ${userId} could not be read, hold kept: ${error.message}`);
+            return true;
+        }
+    }
+
+    /**
      * Security plan Phase 4: the fraud engine's answer before money leaves a
      * member's balance (RISK_MODE, see clients/risk.service.client.ts).
      *   silent   logged only, never refuses.
      *   enforce  `hold` refuses (member and admin paths alike) until support
      *            releases the member; no answer refuses too, unless RISK_FAIL_OPEN.
+     *            Only for accounts identityCheckApplies() covers.
      * Called last in assertWithdrawalsNotLocked, so nothing has moved yet.
      */
     private async logRiskDecision(userId: string | Types.ObjectId, audience: 'member' | 'admin'): Promise<void> {
@@ -715,6 +747,12 @@ class PaymentService {
             if (a && a.decision !== 'allow') {
                 log.warn(`Risk (silent) user ${userId}: would ${a.decision} (score ${a.score}: ${a.reasons.map(r => r.rule).join(', ')}) [${audience}]`);
             }
+            return;
+        }
+        if (!(await this.identityCheckApplies(userId))) {
+            // Asked without `enforced`: kept in decisionlogs, but no « retrait refusé » case.
+            const seen = await askRisk({ userId: userId.toString(), action });
+            if (seen?.decision === 'hold') log.warn(`Risk hold not applied to user ${userId}: no completed withdrawal of ${identityCheckMinXaf()} F or more yet (score ${seen.score}) [${audience}]`);
             return;
         }
         const a = await askRisk({ userId: userId.toString(), action, enforced: true }, riskEnforceTimeoutMs());
