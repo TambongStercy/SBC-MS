@@ -2027,6 +2027,19 @@ announcements.
   targeted ones are unlimited. `/push/admin/audience` gives the live count.
   Each announcement has its own tag (`announcement-<id>`): a shared tag made the
   night queue keep only the last one.
+- **Every announcement also opens a popup in the member app** (2026-12-17), unless
+  the admin turns it off: a push reaches only the ~8,000 phones that enabled it, the
+  popup every member the filter picks, once each, until `popupUntil` (1 to 14 days,
+  7 by default). `GET /notifications/announcements/popup` (member) answers the newest
+  one not closed yet; `POST /notifications/announcements/:id/seen {opened}` closes it
+  for good (`announcementseens`, unique per member) and counts it (`popupSeen`,
+  `popupOpened`). Admin: `POST /push/admin/announcements/:id/popup {active, days}`
+  stops one or shows an older announcement. The active list is cached 30 s in
+  memory. `services/announcement-popup.service.ts`.
+- The morning flush takes each held push off the queue before sending it, one run at
+  a time: 8,000 take longer than the 5 minutes between runs, and the next run used to
+  send them again. `filterForAnnouncement` asks user-service by groups of 2,000 ids:
+  all at once was over its 100 KB limit, and no filtered announcement could be sent.
 
 Chat-service needs `NOTIFICATION_SERVICE_URL` in its env: the default is prod's port 3002.
 

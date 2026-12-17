@@ -138,12 +138,20 @@ class UserServiceClient {
      * (countries, subscription, sex). Null when user-service cannot answer.
      */
     async filterForAnnouncement(userIds: string[], filter: Record<string, unknown>): Promise<string[] | null> {
+        // user-service takes 100 KB per request. All the phones at once (8,172 ids, 220 KB)
+        // were refused, and no filtered announcement could be sent (prod, 2026-12-15).
+        const PER_CALL = 2000;
+        const picked: string[] = [];
         try {
-            const response = await axios.post(`${this.userServiceUrl}/users/internal/filter-for-announcement`, { userIds, filter }, {
-                headers: { 'Authorization': `Bearer ${this.serviceSecret}`, 'X-Service-Name': 'notification-service' },
-                timeout: 20000,
-            });
-            return Array.isArray(response.data?.data?.userIds) ? response.data.data.userIds : null;
+            for (let i = 0; i < userIds.length; i += PER_CALL) {
+                const response = await axios.post(`${this.userServiceUrl}/users/internal/filter-for-announcement`, { userIds: userIds.slice(i, i + PER_CALL), filter }, {
+                    headers: { 'Authorization': `Bearer ${this.serviceSecret}`, 'X-Service-Name': 'notification-service' },
+                    timeout: 20000,
+                });
+                if (!Array.isArray(response.data?.data?.userIds)) return null;
+                picked.push(...response.data.data.userIds);
+            }
+            return picked;
         } catch (error: any) {
             log.error('Error filtering members for an announcement:', error.response?.data || error.message);
             return null;
