@@ -6,7 +6,7 @@ import CampaignModel from '../../database/models/campaign.model';
 import { acceptOffer } from '../../services/allocation.service';
 import { buildTrackingUrl, buildShareCaption } from '../../services/tracking.service';
 import { scheduleSummary, nextUnpostedDay, openNextDay } from '../../services/day-window.service';
-import { offerTestCampaignToNewDiffuseurs } from '../../services/test-campaign.service';
+import { offerTestCampaignToNewDiffuseurs, restartTestRun } from '../../services/test-campaign.service';
 import { AuthenticatedRequest } from '../middleware/auth.middleware';
 import { AppError } from '../../utils/errors';
 import { getUserProfile, IUserProfile } from '../../services/clients/user.service.client';
@@ -342,6 +342,24 @@ export const unmarkPosted = async (req: AuthenticatedRequest, res: Response) => 
         });
     } catch (err) {
         return fail(res, err, 'unmarkPosted');
+    }
+};
+
+/** « Recommencer la campagne test » : the test run goes back to day 1, now. */
+export const restartTestParticipation = async (req: AuthenticatedRequest, res: Response) => {
+    try {
+        const userId = currentUserId(req);
+        if (!Types.ObjectId.isValid(req.params.id)) throw new AppError('Participation introuvable.', 404);
+        const participation = await restartTestRun(new Types.ObjectId(req.params.id), userId);
+        return res.json({
+            success: true,
+            data: {
+                status: participation.status,
+                schedule: scheduleSummary(participation),
+            },
+        });
+    } catch (err) {
+        return fail(res, err, 'restartTestParticipation');
     }
 };
 

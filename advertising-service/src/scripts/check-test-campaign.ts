@@ -6,6 +6,8 @@
  * exceptions carved into rules that otherwise protect real money, so they are
  * pinned here.
  *
+ * Also pins the diffuseur's « Recommencer la campagne test » (restartTestRun).
+ *
  * Needs a Mongo instance. Uses its own database and drops it afterwards.
  *
  *   npx ts-node src/scripts/check-test-campaign.ts
@@ -23,7 +25,10 @@ import {
     retireTestCampaign,
     offerTestCampaignToNewDiffuseurs,
     mayReceivePaidCampaigns,
+    restartTestRun,
 } from '../services/test-campaign.service';
+import ManualVerificationModel, { ManualVerificationStatus } from '../database/models/manual-verification.model';
+import { openParticipation } from '../services/day-window.service';
 import * as notifier from '../services/clients/notification.service.client';
 import { creditParticipation } from '../services/payout.service';
 import * as userClient from '../services/clients/user.service.client';
@@ -141,6 +146,85 @@ const main = async () => {
         diffuseurUserId: rookie.userId,
         status: { $in: [ParticipationStatus.OFFERED, ParticipationStatus.IN_PROGRESS] },
     }) === 1);
+
+    // --- Starting over (« reprendre la campagne test à zéro ») ---
+    const restarter = await CampaignParticipationModel.findOne({ diffuseurUserId: unlinked.userId });
+    const refusal = async (fn: () => Promise<unknown>): Promise<number | undefined> => {
+        try { await fn(); return undefined; } catch (err) { return (err as { statusCode?: number }).statusCode; }
+    };
+    check('an offer not yet accepted has nothing to restart',
+        await refusal(() => restartTestRun(restarter!._id, unlinked.userId)) === 400);
+
+    const DAY = 24 * 60 * 60 * 1000;
+    const acceptedLongAgo = new Date(Date.now() - 2 * DAY);
+    restarter!.status = ParticipationStatus.IN_PROGRESS;
+    restarter!.acceptedAt = acceptedLongAgo;
+    openParticipation(restarter!, acceptedLongAgo);
+    restarter!.days[0].status = DayStatus.FAILED;
+    restarter!.days[0].postedAt = new Date(Date.now() - DAY);
+    restarter!.days[0].failureReason = 'aucun ne contient votre lien';
+    restarter!.totalViews = 7;
+    await restarter!.save();
+    const code = restarter!.trackingCode;
+
+    const recording = (status: ManualVerificationStatus) => ManualVerificationModel.create({
+        participationId: restarter!._id, campaignId: restarter!.campaignId,
+        diffuseurUserId: unlinked.userId, day: 1, code: 'ABC123',
+        codeIssuedAt: new Date(), expiresAt: new Date(Date.now() + DAY), status,
+    });
+
+    check('nobody else can restart it',
+        await refusal(() => restartTestRun(restarter!._id, rookie.userId)) === 404);
+
+    const inReview = await recording(ManualVerificationStatus.PENDING_REVIEW);
+    check('refused while a recording of it is in review',
+        await refusal(() => restartTestRun(restarter!._id, unlinked.userId)) === 409,
+        'an admin is about to decide that very day');
+    check('and the run is left as it was',
+        (await CampaignParticipationModel.findById(restarter!._id))!.days[0].status === DayStatus.FAILED);
+    await ManualVerificationModel.deleteOne({ _id: inReview._id });
+
+    const unsent = await recording(ManualVerificationStatus.AWAITING_UPLOAD);
+    const startedAt = Date.now();
+    await restartTestRun(restarter!._id, unlinked.userId);
+    const fresh = await CampaignParticipationModel.findById(restarter!._id);
+    check('it is back on day 1, still in progress',
+        fresh!.status === ParticipationStatus.IN_PROGRESS
+        && fresh!.days.every(d => d.status === DayStatus.PENDING && !d.postedAt && !d.failureReason));
+    check('day 1 opens now, not at the old acceptance',
+        Boolean(fresh!.days[0].windowOpensAt && fresh!.days[0].windowOpensAt.getTime() >= startedAt - 1000),
+        'a status posted before the restart does not count');
+    check('with a fresh 24 h to post',
+        Math.abs(fresh!.day1Deadline!.getTime() - (startedAt + DAY)) < 5000);
+    check('nothing recorded is carried over', fresh!.totalViews === 0);
+    check('every day still pays nothing', fresh!.days.every(d => d.ratePerView === 0));
+    check('the tracking link is kept', fresh!.trackingCode === code,
+        'it lives in statuses already posted, which we cannot edit');
+    check('a recording filed against the wiped day is expired',
+        (await ManualVerificationModel.findById(unsent._id))!.status === ManualVerificationStatus.EXPIRED);
+    check('a restart is not a forfeit: no new offer is made for it',
+        await offerTestCampaignToNewDiffuseurs() === 0);
+
+    fresh!.days.forEach(d => { d.status = DayStatus.VERIFIED; d.viewCount = 40; });
+    await fresh!.save();
+    check('refused once the measurement is taken',
+        await refusal(() => restartTestRun(restarter!._id, unlinked.userId)) === 409,
+        'otherwise anyone could re-roll their audience figure');
+
+    const paid = await CampaignModel.create({
+        advertiserUserId: admin, title: 'Campagne payée', mediaFileId: 'p', mediaType: 'image',
+        landingPageSlug: `paid${Date.now()}`, amountPaid: 5000, pricePerUniqueView: 5,
+        targetUniqueViews: 1000, status: CampaignStatus.ACTIVE,
+    });
+    const paidRun = await CampaignParticipationModel.create({
+        campaignId: paid._id, diffuseurUserId: unlinked.userId, diffuseurProfileId: unlinked._id,
+        trackingCode: `paid${Date.now()}`, status: ParticipationStatus.IN_PROGRESS,
+        days: [{ day: 1, status: DayStatus.FAILED, ratePerView: 1 }],
+    });
+    check('a paid campaign cannot be restarted',
+        await refusal(() => restartTestRun(paidRun._id, unlinked.userId)) === 400);
+    await CampaignModel.deleteOne({ _id: paid._id });
+    await CampaignParticipationModel.deleteOne({ _id: paidRun._id });
 
     // --- It must never pay ---
     const participation = await CampaignParticipationModel.findOne({ diffuseurUserId: rookie.userId });
