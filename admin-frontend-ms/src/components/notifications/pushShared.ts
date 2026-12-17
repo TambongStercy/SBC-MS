@@ -4,6 +4,8 @@ export type PushFilter = { countries?: string[]; subscription?: 'subscribed' | '
 export type Announcement = {
     _id: string; title: string; body: string; url?: string; recipients: number; createdAt: string;
     filter?: PushFilter; sendNow?: boolean;
+    /** The popup in the member app shows until then; absent = sent without one. */
+    popupUntil?: string; popupSeen?: number; popupOpened?: number;
 };
 export type PushOverview = { recent: Announcement[]; toAllToday: number; toAllPerDay: number; audience: number };
 
@@ -42,6 +44,10 @@ export const APP_PAGES: Array<{ group: string; pages: Array<{ label: string; url
         { label: 'Messages', url: '/chat' },
         { label: 'SBC Love', url: '/sbclove' },
     ] },
+    { group: 'Investissement', pages: [
+        { label: 'SBC Invest', url: '/invest' },
+        { label: 'Mes parts', url: '/invest/portefeuille' },
+    ] },
     { group: 'Argent', pages: [
         { label: 'Portefeuille', url: '/wallet' },
         { label: 'Solde d’activation', url: '/activation-balance' },
@@ -74,6 +80,15 @@ export const pageLabel = (url: string) => APP_PAGES.flatMap(g => g.pages).find(p
 /** Douala hour now (UTC+1, no DST): announcements wait 22:00–07:00 unless sent now. */
 export const doualaHour = () => (new Date().getUTCHours() + 1) % 24;
 export const isNightInDouala = () => { const h = doualaHour(); return h >= 22 || h < 7; };
+
+/** The popup in the app: how long it waits for members to open SBC. Server: 1 to 14 days. */
+export const POPUP_DAYS = [
+    { value: '1', label: '1 jour' },
+    { value: '3', label: '3 jours' },
+    { value: '7', label: '7 jours' },
+    { value: '14', label: '14 jours' },
+];
+export const popupActive = (a: Announcement, now: number = Date.now()) => !!a.popupUntil && new Date(a.popupUntil).getTime() > now;
 
 export const TITLE_MAX = 120;
 export const BODY_MAX = 400;

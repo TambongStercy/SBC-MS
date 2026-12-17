@@ -19,7 +19,7 @@ import { PageFilters } from '../components/filters/PageFilters';
 import { usePageFilters } from '../hooks/usePageFilters';
 import { countryName as pageCountryName } from '../lib/countries';
 import {
-    APP_PAGES, BODY_MAX, describeFilter, isNightInDouala, pageLabel, SEX_LABEL, SUBSCRIPTION_LABEL, TITLE_MAX,
+    APP_PAGES, BODY_MAX, describeFilter, isNightInDouala, pageLabel, POPUP_DAYS, popupActive, SEX_LABEL, SUBSCRIPTION_LABEL, TITLE_MAX,
     type Announcement, type PushFilter, type PushOverview,
 } from '../components/notifications/pushShared';
 
@@ -40,6 +40,7 @@ const SEX_OPTIONS = [
     { value: 'female', label: SEX_LABEL.female },
 ];
 
+const telephones = (n: number) => `${fmtInt(n)} membre${n > 1 ? 's' : ''} avec notifications`;
 const membres = (n: number) => `${fmtInt(n)} membre${n > 1 ? 's' : ''}`;
 
 /** What members see on their phone. */
@@ -59,13 +60,45 @@ function PushPreview({ title, body, url }: { title: string; body: string; url: s
     );
 }
 
+/** The popup as it opens in the member app. */
+function PopupPreview({ title, body }: { title: string; body: string }) {
+    return (
+        <div className="rounded-panel bg-fg/40 p-4">
+            <div className="rounded-panel border border-line bg-surface p-4">
+                <img src="/sbc-app-icon.png" alt="" className="h-10 w-10 rounded-full" />
+                <p className="mt-3 break-words text-base font-semibold text-fg">{title || 'Titre de l’annonce'}</p>
+                <p className="mt-1 whitespace-pre-line break-words text-sm text-fg-muted">{body || 'Le message apparaît ici.'}</p>
+                <div className="mt-4 grid grid-cols-2 gap-2 text-center text-sm font-medium" aria-hidden="true">
+                    <span className="rounded-control border border-line py-2 text-fg">Fermer</span>
+                    <span className="rounded-control bg-primary py-2 text-primary-fg">Découvrir</span>
+                </div>
+            </div>
+        </div>
+    );
+}
+
+/** Whether an announcement's popup is showing, and what it did. */
+function PopupState({ a }: { a: Announcement }) {
+    if (!a.popupUntil) return <span className="text-xs text-fg-muted">Sans fenêtre</span>;
+    const seen = a.popupSeen ?? 0;
+    return (
+        <span className="flex flex-col items-start gap-1">
+            {popupActive(a)
+                ? <Badge tone="success">Affichée jusqu’au {new Date(a.popupUntil).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })}</Badge>
+                : <Badge tone="neutral">Terminée</Badge>}
+            <span className="text-xs tabular-nums text-fg-muted">Vue par {fmtInt(seen)} · ouverte par {fmtInt(a.popupOpened ?? 0)}</span>
+        </span>
+    );
+}
+
 /**
- * Annonces push (module `notifications`): a push to members who turned
- * notifications on — everyone, or those a filter picks. One to everyone per
+ * Annonces (module `notifications`): each one opens as a popup in the member
+ * app for every member it is for (once each, until it ends), and rings the
+ * phones of those who turned notifications on — everyone, or those a filter picks. One to everyone per
  * 24 h (server-side): past that, people stop reading or switch "Annonces SBC"
  * off. Targeted ones are not limited. Sent at night (22:00–07:00 Douala) they
  * wait for 07:00 unless "send now" is ticked.
- * Server: notification-service /push/admin/{announcements,audience,announce}.
+ * Server: notification-service /push/admin/{announcements,audience,announce,announcements/:id/popup}.
  */
 export default function PushAnnouncementsPage() {
     const queryClient = useQueryClient();
@@ -93,6 +126,9 @@ export default function PushAnnouncementsPage() {
     const [filteredCount, setFilteredCount] = useState<number | null>(null);
     const [counting, setCounting] = useState(false);
     const [sendNow, setSendNow] = useState(false);
+    const [popup, setPopup] = useState(true);
+    const [popupDays, setPopupDays] = useState('7');
+    const [popupFor, setPopupFor] = useState<Announcement | null>(null);
     const [confirmOpen, setConfirmOpen] = useState(false);
 
     // "Filter" with nothing picked is everyone, exactly as the server reads it.
@@ -130,19 +166,22 @@ export default function PushAnnouncementsPage() {
     const capReached = toAll && !!o && o.toAllToday >= o.toAllPerDay;
     const night = isNightInDouala();
     const missing = !title.trim() || !body.trim();
-    const canSend = !missing && !capReached && !counting && !!reach;
+    // With the popup on, a group with no registered phone can still be told.
+    const canSend = !missing && !capReached && !counting && reach !== null && (reach > 0 || popup) && !!o;
 
     const send = useMutation({
         mutationFn: async () => (await apiClient.post('/notifications/push/admin/announce', {
             title: title.trim(), body: body.trim(), url,
             ...(filter ? { filter } : {}),
             ...(night && sendNow ? { sendNow: true } : {}),
+            ...(popup ? { popupDays: Number(popupDays) } : { popup: false }),
         })).data.data as { recipients: number; heldUntil?: string },
         onSuccess: res => {
-            toast.success(res.heldUntil
-                ? `Enregistrée pour ${membres(res.recipients)} : visible tout de suite dans leurs notifications, sur leur téléphone à 07:00 (Douala).`
-                : `Envoi à ${membres(res.recipients)}.`);
-            setTitle(''); setBody(''); setUrl('/'); setSendNow(false);
+            const inApp = popup ? 'La fenêtre s’ouvre dès maintenant dans l’application. ' : '';
+            toast.success(inApp + (res.heldUntil
+                ? `Notification pour ${telephones(res.recipients)} à 07:00 (Douala).`
+                : `Notification en cours d’envoi à ${telephones(res.recipients)}.`));
+            setTitle(''); setBody(''); setUrl('/'); setSendNow(false); setPopup(true); setPopupDays('7');
             setConfirmOpen(false);
             void queryClient.invalidateQueries({ queryKey: OVERVIEW_KEY });
         },
@@ -152,11 +191,30 @@ export default function PushAnnouncementsPage() {
         },
     });
 
+    const setPopupState = useMutation({
+        mutationFn: async ({ id, active }: { id: string; active: boolean }) =>
+            apiClient.post(`/notifications/push/admin/announcements/${id}/popup`, { active, ...(active ? { days: 7 } : {}) }),
+        onSuccess: (_res, { active }) => {
+            toast.success(active ? 'La fenêtre s’affiche pendant 7 jours.' : 'La fenêtre ne s’affiche plus.');
+            setPopupFor(null);
+            void queryClient.invalidateQueries({ queryKey: OVERVIEW_KEY });
+        },
+        onError: err => { toast.error(apiError(err, 'La fenêtre n’a pas pu être modifiée.')); setPopupFor(null); },
+    });
+
     const sendLabel = capReached
         ? 'Limite du jour atteinte : ajoutez un filtre'
         : missing ? 'Saisissez un titre et un message'
-            : toAll ? `Envoyer à tout le monde (${membres(o?.audience ?? 0)})`
-                : counting || reach === null ? 'Comptage des destinataires…' : `Envoyer à ${membres(reach)}`;
+            : toAll ? 'Envoyer à tout le monde'
+                : counting || reach === null ? 'Comptage des destinataires…' : 'Envoyer au groupe choisi';
+
+    const popupButton = (a: Announcement) => (
+        <Can module="notifications" write>
+            <Button variant="outline" size="sm" onClick={() => setPopupFor(a)}>
+                {popupActive(a) ? 'Arrêter la fenêtre' : 'Afficher en fenêtre'}
+            </Button>
+        </Can>
+    );
 
     const columns: ListColumn<Announcement>[] = [
         {
@@ -172,8 +230,17 @@ export default function PushAnnouncementsPage() {
             key: 'to', header: 'Destinataires',
             cell: a => (
                 <div className="min-w-0">
-                    <p className="tabular-nums text-fg">{membres(a.recipients)}</p>
-                    <p className="truncate text-xs text-fg-muted">{describeFilter(a.filter)}</p>
+                    <p className="truncate text-fg">{describeFilter(a.filter)}</p>
+                    <p className="text-xs tabular-nums text-fg-muted">{fmtInt(a.recipients)} sur téléphone</p>
+                </div>
+            ),
+        },
+        {
+            key: 'popup', header: 'Fenêtre',
+            cell: a => (
+                <div className="flex flex-col items-start gap-1.5">
+                    <PopupState a={a} />
+                    {popupButton(a)}
                 </div>
             ),
         },
@@ -197,15 +264,16 @@ export default function PushAnnouncementsPage() {
             </div>
             <p className="line-clamp-2 text-sm text-fg-muted">{a.body}</p>
             <p className="text-xs text-fg-muted">
-                {membres(a.recipients)} · {describeFilter(a.filter)}{a.url ? ` · ${pageLabel(a.url)}` : ''}
+                {describeFilter(a.filter)} · {fmtInt(a.recipients)} sur téléphone{a.url ? ` · ${pageLabel(a.url)}` : ''}
             </p>
             {a.sendNow && <Badge tone="warning"><HugeiconsIcon icon={Moon02Icon} size={12} aria-hidden="true" />Envoyée de nuit</Badge>}
+            <div className="flex flex-wrap items-end justify-between gap-2 pt-1"><PopupState a={a} />{popupButton(a)}</div>
         </div>
     );
 
     const composer = (
         <Panel>
-            <PanelHeader title="Nouvelle annonce" description="Une notification sur le téléphone des membres qui ont activé « Annonces SBC »." />
+            <PanelHeader title="Nouvelle annonce" description="Une fenêtre dans l’application, et une notification sur les téléphones qui les ont activées." />
             <PanelBody className="space-y-5">
                 <Field label="Titre" help={`${title.length}/${TITLE_MAX}`}>
                     <Input className="h-11" value={title} maxLength={TITLE_MAX} onChange={e => setTitle(e.target.value)} placeholder="Nouvelle formation disponible" />
@@ -216,6 +284,23 @@ export default function PushAnnouncementsPage() {
                 <Field label="Page ouverte au toucher">
                     <Select className="h-11" value={url} onValueChange={setUrl} options={PAGE_OPTIONS} />
                 </Field>
+
+                <div className="space-y-3 rounded-panel border border-line p-4">
+                    <label className="flex min-h-11 cursor-pointer items-center gap-3 text-sm font-medium text-fg">
+                        <Switch checked={popup} onCheckedChange={setPopup} />
+                        Ouvrir une fenêtre dans l’application
+                    </label>
+                    <p className="text-sm text-fg-muted">
+                        {popup
+                            ? 'Tous les membres visés la voient en ouvrant SBC, même sans notifications. Une seule fois chacun.'
+                            : 'Seuls les membres avec notifications activées seront prévenus.'}
+                    </p>
+                    {popup && (
+                        <Field label="Durée d’affichage">
+                            <Select className="h-11" value={popupDays} onValueChange={setPopupDays} options={POPUP_DAYS} />
+                        </Field>
+                    )}
+                </div>
 
                 <div className="space-y-3">
                     <p className="text-sm font-medium text-fg">Destinataires</p>
@@ -257,7 +342,7 @@ export default function PushAnnouncementsPage() {
                             <HugeiconsIcon icon={Moon02Icon} size={16} className="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
                             {sendNow
                                 ? 'Les téléphones sonneront maintenant, en pleine nuit. À réserver aux vraies urgences.'
-                                : 'Il fait nuit à Douala : les membres la voient tout de suite dans leurs notifications, mais leur téléphone ne sonne qu’à 07:00.'}
+                                : 'Il fait nuit à Douala : les membres la voient tout de suite dans l’application, mais leur téléphone ne sonne qu’à 07:00.'}
                         </p>
                         <label className="flex min-h-11 cursor-pointer items-center gap-3 text-sm text-fg">
                             <Switch checked={sendNow} onCheckedChange={setSendNow} />
@@ -279,7 +364,7 @@ export default function PushAnnouncementsPage() {
                         <HugeiconsIcon icon={SentIcon} size={16} aria-hidden="true" />
                         {sendLabel}
                     </Button>
-                    <p className="mt-2 text-xs text-fg-muted">Les membres qui ont désactivé « Annonces SBC » ne la reçoivent pas.</p>
+                    <p className="mt-2 text-xs text-fg-muted">Les membres qui ont désactivé « Annonces SBC » ne reçoivent pas la notification sur leur téléphone.</p>
                 </div>
             </PanelBody>
         </Panel>
@@ -288,8 +373,8 @@ export default function PushAnnouncementsPage() {
     return (
         <div className="space-y-6">
             <PageHeader
-                title="Annonces push"
-                description="Prévenir les membres sur leur téléphone : une nouveauté, une formation, une urgence."
+                title="Annonces"
+                description="Prévenir les membres dans l’application et sur leur téléphone : une nouveauté, une formation, une urgence."
             />
 
             <div className="grid grid-cols-2 gap-3">
@@ -324,7 +409,18 @@ export default function PushAnnouncementsPage() {
                 <div className="space-y-6">
                     <Panel>
                         <PanelHeader title="Aperçu" description="Ce que les membres verront." />
-                        <PanelBody><PushPreview title={title} body={body} url={url} /></PanelBody>
+                        <PanelBody className="space-y-4">
+                            {popup && (
+                                <div className="space-y-2">
+                                    <p className="text-xs font-medium text-fg-muted">Dans l’application</p>
+                                    <PopupPreview title={title} body={body} />
+                                </div>
+                            )}
+                            <div className="space-y-2">
+                                <p className="text-xs font-medium text-fg-muted">Sur le téléphone</p>
+                                <PushPreview title={title} body={body} url={url} />
+                            </div>
+                        </PanelBody>
                     </Panel>
                 </div>
             </div>
@@ -359,13 +455,13 @@ export default function PushAnnouncementsPage() {
             <Dialog open={confirmOpen} onOpenChange={open => { if (!send.isPending) setConfirmOpen(open); }}>
                 {confirmOpen && (
                     <DialogContent
-                        title={`Envoyer à ${membres(reach ?? 0)} ?`}
-                        description="Une annonce envoyée ne peut pas être retirée."
+                        title={toAll ? 'Envoyer à tout le monde ?' : 'Envoyer au groupe choisi ?'}
+                        description={popup ? 'La notification ne peut pas être retirée. La fenêtre peut être arrêtée à tout moment.' : 'Une annonce envoyée ne peut pas être retirée.'}
                         footer={(
                             <>
                                 <DialogClose asChild><Button variant="outline" size="lg" disabled={send.isPending}>Annuler</Button></DialogClose>
                                 <Button variant="primary" size="lg" loading={send.isPending} onClick={() => send.mutate()}>
-                                    Envoyer à {membres(reach ?? 0)}
+                                    Envoyer
                                 </Button>
                             </>
                         )}
@@ -374,7 +470,8 @@ export default function PushAnnouncementsPage() {
                             <PushPreview title={title} body={body} url={url} />
                             <dl className="space-y-1.5">
                                 <div className="flex justify-between gap-3"><dt className="text-fg-muted">Destinataires</dt><dd className="text-right text-fg">{describeFilter(filter)}</dd></div>
-                                <div className="flex justify-between gap-3"><dt className="text-fg-muted">Nombre</dt><dd className="tabular-nums text-fg">{membres(reach ?? 0)}</dd></div>
+                                <div className="flex justify-between gap-3"><dt className="text-fg-muted">Fenêtre dans l’application</dt><dd className="text-right text-fg">{popup ? `Pendant ${POPUP_DAYS.find(d => d.value === popupDays)?.label}` : 'Non'}</dd></div>
+                                <div className="flex justify-between gap-3"><dt className="text-fg-muted">Notification téléphone</dt><dd className="text-right tabular-nums text-fg">{membres(reach ?? 0)}</dd></div>
                                 <div className="flex justify-between gap-3">
                                     <dt className="text-fg-muted">Sonnerie</dt>
                                     <dd className="text-right text-fg">{!night ? 'Tout de suite' : sendNow ? 'Tout de suite, malgré la nuit' : 'À 07:00 (Douala)'}</dd>
@@ -386,6 +483,32 @@ export default function PushAnnouncementsPage() {
                                 </p>
                             )}
                         </div>
+                    </DialogContent>
+                )}
+            </Dialog>
+
+            <Dialog open={!!popupFor} onOpenChange={open => { if (!open && !setPopupState.isPending) setPopupFor(null); }}>
+                {popupFor && (
+                    <DialogContent
+                        title={popupActive(popupFor) ? 'Arrêter cette fenêtre ?' : 'Afficher cette annonce en fenêtre ?'}
+                        description={popupActive(popupFor)
+                            ? 'Les membres qui ne l’ont pas encore vue ne la verront pas.'
+                            : 'Elle s’ouvre dans l’application pendant 7 jours. Ceux qui l’ont déjà fermée ne la revoient pas, et aucun téléphone ne sonne.'}
+                        footer={(
+                            <>
+                                <DialogClose asChild><Button variant="outline" size="lg" disabled={setPopupState.isPending}>Annuler</Button></DialogClose>
+                                <Button
+                                    variant={popupActive(popupFor) ? 'danger' : 'primary'}
+                                    size="lg"
+                                    loading={setPopupState.isPending}
+                                    onClick={() => setPopupState.mutate({ id: popupFor._id, active: !popupActive(popupFor) })}
+                                >
+                                    {popupActive(popupFor) ? 'Arrêter la fenêtre' : 'Afficher pendant 7 jours'}
+                                </Button>
+                            </>
+                        )}
+                    >
+                        <PopupPreview title={popupFor.title} body={popupFor.body} />
                     </DialogContent>
                 )}
             </Dialog>

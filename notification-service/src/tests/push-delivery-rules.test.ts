@@ -149,6 +149,28 @@ describe('sending', () => {
         expect(sendNotification).not.toHaveBeenCalled();
     });
 
+    // Prod 2026-12-17: 8,149 held pushes take longer to send than the five
+    // minutes between two runs of the job, so the next run starts on top.
+    it('sends each held push once when a second run starts before the first ends', async () => {
+        const members = Array.from({ length: 12 }, () => new mongoose.Types.ObjectId().toString());
+        for (const id of members) {
+            await device(id);
+            await sendPushToUser(id, { title: 'Annonce', body: 'b', tag: 'announcement-1' }, { category: 'announcements', now: NIGHT });
+        }
+        sendNotification.mockImplementation(() => new Promise(r => setTimeout(() => r({ statusCode: 201 }), 30)));
+
+        const morning = at('2026-10-02T06:00:00Z');
+        const first = flushDuePushes(morning);
+        await new Promise(r => setTimeout(r, 60));
+        const second = flushDuePushes(morning);
+        expect((await first) + (await second)).toBe(members.length);
+
+        const endpoints = sendNotification.mock.calls.map(c => c[0].endpoint);
+        expect(endpoints).toHaveLength(members.length);
+        expect(new Set(endpoints).size).toBe(members.length);
+        expect(await PendingPushModel.countDocuments()).toBe(0);
+    });
+
     it('does not queue anything for someone without a device', async () => {
         expect(await sendPushToUser(userId, { title: 'T', body: 'B' }, { category: 'announcements', now: NIGHT })).toBe('no_device');
         expect(await PendingPushModel.countDocuments()).toBe(0);
