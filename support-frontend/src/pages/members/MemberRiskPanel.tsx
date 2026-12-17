@@ -81,7 +81,7 @@ export function MemberRiskPanel({ memberId }: { memberId: string }) {
     <Panel>
       <PanelHeader
         title="Risque"
-        description="Moteur de fraude : un compte « Retraits bloqués » ne peut rien retirer avant d’être libéré."
+        description="Moteur de fraude : un compte « Retraits bloqués » doit être libéré pour retirer 50 000 F ou plus, ou pour tout retrait s’il en a déjà fait un d’au moins 50 000 F."
         actions={canRelease ? <Button size="sm" variant="outline" onClick={() => setReleasing(true)}>Libérer le compte</Button> : undefined}
       />
       <PanelBody className="space-y-4 text-sm">
