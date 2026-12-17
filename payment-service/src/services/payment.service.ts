@@ -56,7 +56,15 @@ export function moneyFusionTrustWebhookSince(): Date | null {
 }
 
 /** What a withdrawal attempt is about, for the no-referral rule's case (optional). */
-export interface WithdrawalAttempt { amount?: number; currency?: string; amountXaf?: number; transactionId?: string; dryRun?: boolean }
+export interface WithdrawalAttempt {
+    amount?: number; currency?: string; amountXaf?: number; transactionId?: string; dryRun?: boolean;
+    /** What the member receives, in XAF before fees, when known: the identity check starts at 50,000 F. */
+    netXaf?: number;
+}
+
+/** What a stored withdrawal pays out, in XAF before fees (XAF rows hold amount + fee, USD rows the amount alone). */
+const netXafOf = (t: { amount: number; fee?: number; currency: unknown }): number =>
+    String(t.currency) === 'USD' ? CurrencyConverter.usdToXafWithdrawal(t.amount) : t.amount - (t.fee || 0);
 
 /** NO_REFERRAL_BAN=off|log|enforce (default off), the same variable as user-service's. */
 export const noReferralBanMode = (): 'off' | 'log' | 'enforce' => {
@@ -701,15 +709,15 @@ class PaymentService {
 
     /**
      * SBC, 2026-12-17: the fraud engine's hold, and so the ID + selfie it asks for, only
-     * concerns accounts that already completed one withdrawal of at least
-     * IDENTITY_CHECK_MIN_WITHDRAWAL_XAF (50,000 F by default; 0 = every account).
+     * concerns a withdrawal of at least IDENTITY_CHECK_MIN_WITHDRAWAL_XAF (50,000 F by
+     * default; 0 = every account), and accounts that already completed one that large.
      * The amount is what the member received, before fees: XAF rows hold amount + fee, USD
      * (crypto) rows the amount alone. Admin direct payouts carry the admin's id: not counted.
      * A failed read counts as concerned, so the hold is kept.
      */
-    private async identityCheckApplies(userId: string | Types.ObjectId): Promise<boolean> {
+    private async identityCheckApplies(userId: string | Types.ObjectId, netXaf?: number): Promise<boolean> {
         const min = identityCheckMinXaf();
-        if (min <= 0) return true;
+        if (min <= 0 || this.reachesIdentityCheck(netXaf)) return true;
         try {
             return !!(await TransactionModel.exists({
                 userId: new Types.ObjectId(userId.toString()),
@@ -729,6 +737,11 @@ class PaymentService {
         }
     }
 
+    /** This withdrawal alone is large enough for the identity check (half a franc of tolerance). */
+    private reachesIdentityCheck(netXaf?: number): boolean {
+        return netXaf != null && netXaf >= identityCheckMinXaf() - 0.5;
+    }
+
     /**
      * Security plan Phase 4: the fraud engine's answer before money leaves a
      * member's balance (RISK_MODE, see clients/risk.service.client.ts).
@@ -738,7 +751,7 @@ class PaymentService {
      *            Only for accounts identityCheckApplies() covers.
      * Called last in assertWithdrawalsNotLocked, so nothing has moved yet.
      */
-    private async logRiskDecision(userId: string | Types.ObjectId, audience: 'member' | 'admin'): Promise<void> {
+    private async logRiskDecision(userId: string | Types.ObjectId, audience: 'member' | 'admin', netXaf?: number): Promise<void> {
         const mode = riskMode();
         if (mode === 'off') return;
         const action = audience === 'admin' ? 'withdrawal_admin' : 'withdrawal';
@@ -749,10 +762,10 @@ class PaymentService {
             }
             return;
         }
-        if (!(await this.identityCheckApplies(userId))) {
+        if (!(await this.identityCheckApplies(userId, netXaf))) {
             // Asked without `enforced`: kept in decisionlogs, but no « retrait refusé » case.
             const seen = await askRisk({ userId: userId.toString(), action });
-            if (seen?.decision === 'hold') log.warn(`Risk hold not applied to user ${userId}: no completed withdrawal of ${identityCheckMinXaf()} F or more yet (score ${seen.score}) [${audience}]`);
+            if (seen?.decision === 'hold') log.warn(`Risk hold not applied to user ${userId}: no withdrawal of ${identityCheckMinXaf()} F or more, past or asked for (score ${seen.score}) [${audience}]`);
             return;
         }
         const a = await askRisk({ userId: userId.toString(), action, enforced: true }, riskEnforceTimeoutMs());
@@ -840,7 +853,7 @@ class PaymentService {
             // Before the ledger and fraud checks: the money must not move, whatever they say.
             if (audience === 'member') await this.assertNoReferralRule(userId, attempt);
             await this.assertLedgerAgrees(userId, audience);
-            await this.logRiskDecision(userId, audience);
+            await this.logRiskDecision(userId, audience, attempt.netXaf);
             return;
         }
 
@@ -1153,6 +1166,11 @@ class PaymentService {
                 throw new AppError('Insufficient balance for this withdrawal amount including fees.', 400);
             }
 
+            // The amount in XAF is only known here (the operator gives the currency): a large one is
+            // asked about again, before anything is recorded or reserved.
+            const netXaf = grossAmountToDebitInXAF - feeInXAF;
+            if (this.reachesIdentityCheck(netXaf)) await this.logRiskDecision(userId, 'member', netXaf);
+
             let withdrawalTransaction: ITransaction;
             try {
                 withdrawalTransaction = await transactionRepository.create({
@@ -1257,7 +1275,7 @@ class PaymentService {
                 throw new AppError(`Withdrawal transaction is not awaiting OTP verification. Current status: ${transaction.status}.`, 400);
             }
 
-            await this.assertWithdrawalsNotLocked(transaction.userId, 'member', { amount: transaction.amount, currency: String(transaction.currency), transactionId: transaction.transactionId, ...(String(transaction.currency) === 'XAF' ? { amountXaf: transaction.amount } : {}) });
+            await this.assertWithdrawalsNotLocked(transaction.userId, 'member', { amount: transaction.amount, currency: String(transaction.currency), transactionId: transaction.transactionId, netXaf: netXafOf(transaction), ...(String(transaction.currency) === 'XAF' ? { amountXaf: transaction.amount } : {}) });
 
             // Check OTP and expiry
             if (!transaction.verificationCode || !transaction.verificationExpiry) {
@@ -1818,7 +1836,8 @@ class PaymentService {
             log.info(`Processing payment of ${amount} ${currency} from user ${fromUserId} to ${toUserId}`);
 
             // A transfer to another account is a withdrawal by another name.
-            await this.assertWithdrawalsNotLocked(fromUserId, 'member', { amount, currency: String(currency) });
+            // spendBalance takes `amount` from the XAF balance, whatever `currency` says.
+            await this.assertWithdrawalsNotLocked(fromUserId, 'member', { amount, currency: String(currency), netXaf: amount });
 
             // Take the money first, in one conditional write (balance - debt -
             // reserved must cover it): a check-then-debit let two transfers, or a
@@ -2722,7 +2741,7 @@ class PaymentService {
         }
         // --- End Global Withdrawal Control Check ---
 
-        await this.assertWithdrawalsNotLocked(userId, 'member', { amount: usdAmount, currency: 'USD' });
+        await this.assertWithdrawalsNotLocked(userId, 'member', { amount: usdAmount, currency: 'USD', netXaf: CurrencyConverter.usdToXafWithdrawal(usdAmount) });
         await this.assertMemberAuthenticator(userId);
 
         // --- Daily Withdrawal Limit Check ---
@@ -6294,6 +6313,10 @@ class PaymentService {
                 throw new AppError(`Insufficient balance. User has ${userBalance} XAF, but ${grossAmountToDebitInXAF} XAF required (including fees).`, 400);
             }
 
+            // As in initiateWithdrawal: the amount in XAF is known only now.
+            const netXaf = grossAmountToDebitInXAF - feeInXAF;
+            if (this.reachesIdentityCheck(netXaf)) await this.logRiskDecision(targetUserId, 'admin', netXaf);
+
             // Check for duplicate withdrawal requests (prevent multiple submissions within 30 seconds)
             const thirtySecondsAgo = new Date();
             thirtySecondsAgo.setSeconds(thirtySecondsAgo.getSeconds() - 30);
@@ -7699,7 +7722,7 @@ class PaymentService {
             }
 
             // Stays PENDING_ADMIN_APPROVAL: it can be approved once the lock ends.
-            await this.assertWithdrawalsNotLocked(transaction.userId, 'admin');
+            await this.assertWithdrawalsNotLocked(transaction.userId, 'admin', { netXaf: netXafOf(transaction) });
 
             // Re-check the reservation before paying out: it must still hold the
             // amount. A request from before reservations existed reserves now, and

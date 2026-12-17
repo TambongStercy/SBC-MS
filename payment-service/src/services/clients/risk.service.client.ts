@@ -27,7 +27,7 @@ export const riskMode = (): RiskMode => {
     return m === 'enforce' ? 'enforce' : m === 'silent' ? 'silent' : 'off';
 };
 export const riskEnforceTimeoutMs = () => Math.min(Math.max(Number(process.env.RISK_ENFORCE_TIMEOUT_MS) || 1500, 100), 10_000);
-/** `hold` applies only after one completed withdrawal of this much (XAF); 0 = every account. */
+/** `hold` applies to a withdrawal of this much (XAF), and once the account completed one; 0 = every account. */
 export const identityCheckMinXaf = () => {
     const raw = String(process.env.IDENTITY_CHECK_MIN_WITHDRAWAL_XAF ?? '').trim();
     const n = Number(raw);

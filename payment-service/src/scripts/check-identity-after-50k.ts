@@ -1,8 +1,8 @@
 /**
  * Asserts the 50,000 F rule (SBC, 2026-12-17): a fraud-engine hold, and so the ID + selfie
- * check, refuses a withdrawal only for an account that already completed one withdrawal of
- * at least IDENTITY_CHECK_MIN_WITHDRAWAL_XAF. Through assertWithdrawalsNotLocked, which every
- * withdrawal path calls. Real MongoDB (a throwaway local database, dropped at the end);
+ * check, refuses a withdrawal only when it is of at least IDENTITY_CHECK_MIN_WITHDRAWAL_XAF, or
+ * when the account already completed one that large. Through assertWithdrawalsNotLocked, then
+ * through each real path (request, confirmation, approval, admin withdrawal, transfer, crypto). Real MongoDB (a throwaway local database, dropped at the end);
  * user-service is stubbed, risk-service is a local fake that always answers `hold`.
  *
  *   npx ts-node --transpile-only src/scripts/check-identity-after-50k.ts
@@ -15,6 +15,7 @@ Object.assign(process.env, {
     USER_SERVICE_URL: 'http://localhost/unused', ADVERTISING_SERVICE_URL: 'http://localhost/unused', TOMBOLA_SERVICE_URL: 'http://localhost/unused',
     NOTIFICATION_SERVICE_URL: 'http://localhost/unused', PRODUCT_SERVICE_URL: 'http://localhost/unused',
     LEDGER_TRIPLE_CHECK: 'off', NO_REFERRAL_BAN: 'off', RISK_MODE: 'enforce',
+    WITHDRAWALS_ENABLED: 'true', FEEXPAY_WITHDRAWALS_ENABLED: 'true', CINETPAY_WITHDRAWALS_ENABLED: 'true', MONEYFUSION_WITHDRAWALS_ENABLED: 'true',
 });
 delete process.env.SUPPORT_SERVICE_URL;
 delete process.env.RISK_FAIL_OPEN;
@@ -72,7 +73,53 @@ const main = async () => {
     const never = await member();
     await passes('never withdrew', never);
     check('not asked: risk-service still consulted, without `enforced` (no « retrait refusé » case)', asked.length === 2 && asked.every(a => !a.enforced));
-    check('not asked: the withdrawal being requested does not count', !(await run(never, 'member', { amount: 500000, currency: 'XAF', amountXaf: 500000 })));
+    for (const audience of ['member', 'admin'] as const) {
+        check(`first withdrawal, ${audience}: 49,999 F not asked`, !(await run(never, audience, { netXaf: 49999 })));
+        check(`first withdrawal, ${audience}: 50,000 F asked`, (await run(never, audience, { netXaf: 50000 }))?.statusCode === 403);
+    }
+
+    // ---- the real paths, for a held member who never withdrew ----
+    const { currencyService } = await import('../services/currency.service') as any;
+    const us = userServiceClient as any;
+    let operator = 'MTN_MOMO_CMR';
+    us.isAuthenticatorEnabled = async () => true;
+    us.getUserDetailsWithMomo = async () => ({ momoNumber: '237670000000', momoOperator: operator });
+    us.getUserDetails = async () => ({ name: 'Test', momoNumber: '237670000000', momoOperator: operator, cryptoWalletAddress: 'TTestTestTestTest', cryptoWalletCurrency: 'USDTTRC20' });
+    us.getBalance = async () => 10_000_000;
+    const moved: string[] = [];
+    for (const f of ['spendBalance', 'reserveWithdrawalFunds', 'getWithdrawalReservation']) us[f] = async () => { moved.push(f); throw new Error('reached the money'); };
+    const outcome = async (f: () => Promise<any>) => { moved.length = 0; try { const r = await f(); return r?.error ?? 'ok'; } catch (e: any) { return e?.code === 'RISK_HOLD' || /moteur de fraude/.test(e?.message) ? 'HELD' : String(e?.message); } };
+    const heldPath = async (label: string, f: () => Promise<any>) => { const o = await outcome(f); check(`path held: ${label}`, (o === 'HELD' || /moteur de fraude/.test(o)) && !moved.length, o.slice(0, 80)); };
+    const freePath = async (label: string, f: () => Promise<any>) => { const o = await outcome(f); check(`path free: ${label}`, moved.length > 0 || /Missing OTP details|Unsupported country for admin withdrawals|stop after the check/.test(o), o.slice(0, 80)); }; // got past the check
+
+    const a1 = await member();
+    await heldPath('request of 50,000 F', () => paymentService.initiateWithdrawal(a1, 50000));
+    check('path held: nothing recorded for that request', (await Tx.countDocuments({ userId: a1 })) === 0);
+    await freePath('request of 49,000 F', async () => paymentService.initiateWithdrawal(await member(), 49000));
+    const convert = currencyService.convert.bind(currencyService);
+    currencyService.convert = async (n: number) => n / 5; // 5 CDF = 1 F
+    operator = 'AIRTEL_COD';
+    await freePath('request of 60,000 CDF (12,000 F)', async () => paymentService.initiateWithdrawal(await member(), 60000));
+    await heldPath('request of 300,000 CDF (60,000 F)', async () => paymentService.initiateWithdrawal(await member(), 300000));
+    currencyService.convert = convert; operator = 'MTN_MOMO_CMR';
+
+    const pendingTx = async (row: any) => { const u = await member(row); return (await Tx.findOne({ userId: u }).lean()).transactionId; };
+    const otp = { status: 'pending_otp_verification' }, appr = { status: 'pending_admin_approval' };
+    await heldPath('confirmation of 50,000 F', async () => paymentService.verifyWithdrawal(await pendingTx({ ...net(50000), ...otp }), '000000'));
+    await freePath('confirmation of 49,000 F (50,225 F with fees)', async () => paymentService.verifyWithdrawal(await pendingTx({ ...net(49000), ...otp }), '000000'));
+    await heldPath('confirmation of 100 USD', async () => paymentService.verifyWithdrawal(await pendingTx({ amount: 100, fee: 2.5, currency: 'USD', ...otp }), '000000'));
+    await freePath('confirmation of 99 USD', async () => paymentService.verifyWithdrawal(await pendingTx({ amount: 99, fee: 2.48, currency: 'USD', ...otp }), '000000'));
+    await heldPath('approval of 50,000 F', async () => paymentService.approveWithdrawal(await pendingTx({ ...net(50000), ...appr }), String(new mongoose.Types.ObjectId())));
+    await freePath('approval of 49,000 F', async () => paymentService.approveWithdrawal(await pendingTx({ ...net(49000), ...appr }), String(new mongoose.Types.ObjectId())));
+    const details = { method: 'MTNCM', accountInfo: { fullMomoNumber: '237670000000', momoOperator: 'MTN_MOMO_CMR', countryCode: 'CM' } };
+    await heldPath('admin withdrawal of 50,000 F', async () => paymentService.adminInitiateUserWithdrawal(await member(), 50000, details, String(new mongoose.Types.ObjectId())));
+    await freePath('admin withdrawal of 49,000 F', async () => paymentService.adminInitiateUserWithdrawal(await member(), 49000, details, String(new mongoose.Types.ObjectId())));
+    await heldPath('transfer of 50,000 F to a member', async () => paymentService.processPayment(await member(), await member(), 50000, 'XAF', 'x'));
+    await heldPath('transfer of 50,000 labelled USD', async () => paymentService.processPayment(await member(), await member(), 50000, 'USD', 'x'));
+    await freePath('transfer of 49,000 F', async () => paymentService.processPayment(await member(), await member(), 49000, 'XAF', 'x'));
+    await heldPath('crypto request of 100 USD', async () => paymentService.initiateCryptoWithdrawalWithOTP(await member(), 100));
+    us.getUserDetails = async () => { throw new Error('stop after the check'); };
+    await freePath('crypto request of 99 USD', async () => paymentService.initiateCryptoWithdrawalWithOTP(await member(), 99));
     await passes('one withdrawal of 49,000 F (50,225 F with fees)', await member(net(49000)));
     await passes('three withdrawals of 30,000 F (no adding up)', await member(net(30000), net(30000), net(30000)));
     for (const status of ['failed', 'cancelled', 'rejected_by_admin', 'expired', 'pending', 'processing', 'pending_admin_approval', 'pending_otp_verification']) await passes(`200,000 F ${status}`, await member({ ...net(200000), status }));
