@@ -1401,6 +1401,21 @@ are history: their egress lessons still apply, their bucket names do not.
 - **Full copy of the old Google buckets** on the server: `/home/sterling/gcs-mirror/`
   (~95 GB, verified file-for-file 2026-11-01). `upload-r2.sh` there pushed it to R2.
 
+### Ads Network: a diffuseur can restart the test campaign (2026-12-17, Rufus)
+
+« Recommencer la campagne test à zéro » on the in-progress test card (SBC-WEB-UI) calls
+`POST /api/advertising/diffuseurs/participations/:id/restart-test` (`restartTestRun`).
+- **What it does:** the run goes back to day 1, opened now, with a fresh 24 h. The tracking
+  code is kept. Recordings still waiting for upload are expired. No trust penalty.
+- **Refused:** a paid campaign; a run not in progress; a run whose days are all verified (the
+  measurement is taken; re-rolling it would game the audience figure); while a recording is in
+  review (409).
+- **Old statuses:** a status posted before the restart does not count (day 1's window opens at
+  the restart), so the diffuseur posts again.
+- Before this, a run gone wrong waited acceptance + 1 day + 3 grace days for the forfeit sweep,
+  then the automatic re-offer.
+- Check: `src/scripts/check-test-campaign.ts`.
+
 ### Ads Network: replacing a live campaign's creative goes through review
 
 A live (active/paused) campaign's `mediaFileId` cannot be edited directly.
@@ -1849,6 +1864,20 @@ day 1 to everyone waiting, however old.
   `smsEnabled: false`. Each conversion is a row in
   `sbc_notifications.relancecreditadjustments` (`kind: 'sms_to_email'`, the
   pack `sessionIds`, country). Any future manual credit change goes there too.
+- **SMS goes through QueenSMS: `SMS_PROVIDER=queensms` (found 2026-12-03).**
+  - The code default is `twilio`, and prod's `.env` never set `SMS_PROVIDER`. Twilio has
+    no `TWILIO_PHONE_NUMBER`, so every relance SMS was refused before leaving.
+  - Scale: about 450–670 refusals a day, at least a week of logs, 0 sent. The credit was
+    refunded each time, so the parrains' balances stayed whole.
+  - Fixed on prod 2026-12-03 (`.env.bak-20261203-smsprovider`); the first sender pass
+    (07:00 Douala) had 21/21 accepted by QueenSMS. Preprod still defaults
+    to Twilio on purpose: the QueenSMS account is prod's and sends real SMS.
+  - QueenSMS (`https://api.queensms.net/v1/sms.php`, form POST) validates the request
+    before the key. A probe with `mobiles=000` is answered "Blacklisted mobile number"
+    with no SMS sent, and its reply shows the account `balance`. Success is
+    `responsecode: 1`.
+  - Only relance sends SMS (no `channel: sms` notifications), so the QueenSMS balance
+    must cover the SMS credits SBC has sold.
 - **Campaign suggestion:** `GET /api/relance/campaigns/suggestion` returns
   `{ period, from, to, count, affordable }` or `null`: unpaid filleuls not
   already in a journey, in the last 30 days, else the busiest calendar month of
@@ -2542,6 +2571,25 @@ refused payout fails at initiation (status `failed`, wallet untouched).
 MF validates key, then fields (amount 0 counts as missing), then `withdraw_mode`,
 and only then the IP, so a probe needs a real operator slug to reach the check.
 
+### MoneyFusion payout status API exists (found 2026-12-13)
+
+The "no status API" notes below are out of date.
+- **Route:** `GET https://pay.moneyfusion.net/api/v1/payout/check-status/<tokenPay>` returns
+  `{tokenPay, status: success|failed|pending, phone, method, amount, createdAt}` (documented in
+  their payout page). It answers without the private key.
+- **`amount`:** our net plus MoneyFusion's 2.5 % fee, i.e. our gross rounded (2,182 sent →
+  2,237).
+- **Audit 2026-12-13:** of 85 withdrawals completed by hand that have a token, 77 were
+  `success` and 8 were still `pending` at MoneyFusion. They were debited but not paid by MF:
+  - one RDC (`9HBQPR6xT2knxVba`, sent 2 Oct, the only RDC payout ever sent);
+  - one Mali;
+  - six Burkina, about 28 k F in all.
+- **Use this route** before marking anything completed, and in a reconciler instead of the
+  dashboard.
+- **Non-CFA payouts (RDC, Guinea, Ghana) are still open.** We don't know whether `amount` is
+  read in F or in the country's currency (`/withdraw/methods` lists RDC USD, GN GNF, GH GHS).
+  The member app asks for XAF while the request path reads the number as CDF/GHS.
+
 ### MF dashboard limits — what you can and can't verify
 
 Sterling confirmed empirically 2026-06-29:
@@ -2613,13 +2661,25 @@ operator by operator (`CINETPAY_OPERATORS_BY_COUNTRY` in payment.service.ts):
 
 All of this applies **only while `CINETPAY_BF_API_KEY` and
 `CINETPAY_BF_API_PASSWORD` are non-empty** in payment-service `.env`; otherwise
-all of BF stays on MoneyFusion and the page asks nothing extra. On 2026-10-26 both keys existed but were **empty**, so
-BF was still on MoneyFusion. Fill them in and restart payment-service to switch;
-empty them to switch back. Before trusting BF payouts, send one small real payout:
-the CinetPay code `OM_BF` (`operatorMaps.ts`) follows the new API's
-`OM_CI` pattern but had never been used. The old API's codes were `OMBF`/`MOOVBF`.
-Also confirm the BF account's IP whitelist includes `207.180.242.122`.
-`src/scripts/check-bf-gateway.ts` asserts both states.
+all of BF stays on MoneyFusion and the page asks nothing extra. Empty them and
+restart payment-service to switch back (`.env.bak-20261216-cinetpay-bf` is prod's
+file from before the switch). `src/scripts/check-bf-gateway.ts` asserts both states.
+
+**Switched on prod 2026-12-16.**
+- **Login and checkout:** both answer from the server over IPv4 and IPv6. A 200 F
+  checkout was created and never paid.
+- **IP allow-list:** the BF account lists `207.180.242.122` and `2a02:c207:2301:9429::1`.
+  CinetPay's API answers over IPv6 too, so both are needed.
+- **Login errors:** `1005 INVALID_CREDENTIALS` means the key/password pair is wrong (the
+  first pair given had the account's sign-in password). `2011 NOT_ALLOWED` / "This Ip is
+  not withlisted" means the IP is missing from that country account's allow-list.
+- **Balance:** at the switch the BF balance was 379 F. The withdrawal request refuses
+  ("Withdrawals unavailable for now") when the net amount is above CinetPay's available
+  balance for the country, so Orange BF withdrawals wait for payins or a top-up.
+- **Still to prove:** `OM_BF` has still not been used for a real payout; the first real
+  payout and payin prove it.
+- **SN:** the SN keys in prod's `.env` answer `NOT_ALLOWED`. Harmless today, because SN is
+  on MoneyFusion.
 
 Two CinetPay payout bugs fixed at the same time:
 - **Rounding:** the approval paid `amount - fee` unrounded. With the fee stored
