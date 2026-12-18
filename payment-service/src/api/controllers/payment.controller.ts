@@ -23,6 +23,7 @@ import { directOrMemberCountryMatch, memberIdsForCountry, sendFilterError } from
 import { memberObjectIdMatch, narrowRange } from '../../utils/admin-scope';
 import { memberFailureText } from '../../utils/member-failure-text';
 import { supportRequestUrl } from '../../utils/support-link';
+import { cryptoAllowedFor } from '../../utils/crypto-allowed';
 import { archiveCollection } from '../../jobs/payin-archive.job';
 
 const log = logger.getLogger('PaymentController');
@@ -206,10 +207,11 @@ export class PaymentController {
                 // NEW: Add crypto USD amount from config
                 cryptoUsdAmount: cryptoUsdAmount,
                 // NEW: Add crypto beta enabled flag
-                cryptoBetaEnabled: true, // Enable crypto payments
+                // Crypto is offered except where the creating service cannot take it (SBC Invest parts).
+                cryptoBetaEnabled: cryptoAllowedFor(paymentIntent),
                 // Opened from the app's « Crypto (USD) » tab: NOWPayments only, so the page offers
                 // only the cryptocurrency choice (Mobile Money here sent XAF to NOWPayments).
-                cryptoOnly: !!paymentIntent && paymentIntent.metadata?.paymentMethod === 'crypto',
+                cryptoOnly: !!paymentIntent && paymentIntent.metadata?.paymentMethod === 'crypto' && cryptoAllowedFor(paymentIntent),
                 // Countries where the operator decides the provider (BF: Orange →
                 // CinetPay, Moov → MoneyFusion). Empty until it applies.
                 operatorChoices: paymentService.payinOperatorChoices(),

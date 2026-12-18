@@ -2284,6 +2284,14 @@ admin's choice wins, and changing the .env does nothing.
   default 5 % of the parts) on the holding, then `soldParts + reservedParts ≤ totalParts` on the
   account. One waiting purchase per member and account (unique partial index). Balance refs
   `invest-purchase:<id>`, refunds `invest-refund:<id>`: exactly once each.
+- **No crypto for parts (SBC, 2026-12-18):** the payment page offered crypto, and invest-service
+  compares the paid intent (USD for NOWPayments) with the XAF price, so a crypto payment could never
+  become parts. The first one (prod, 2026-12-17) was also underpaid, 6.95 of 8.33 USDT: flagged
+  `AMOUNT_MISMATCH`, no part, no refund, no message; SBC granted the part by hand
+  (`purchase.manual_grant` in `invest_audit`). payment-service `utils/crypto-allowed.ts` now hides
+  crypto on the page and refuses a crypto submit (400) for intents whose
+  `metadata.originatingService` is `invest-service`. **The repository drops `paymentType` at
+  create**, so it is never stored: do not key rules on it.
 - **Late payments** (after expiry or cancel): turned into parts if the sale is still open and
   there is room, else refunded to the SBC balance. Jobs (leader lease in `invest_job_locks`):
   expiry 30 s (asks payment-service first), balance sweeper 1 min (unknown outcome: retry with the
