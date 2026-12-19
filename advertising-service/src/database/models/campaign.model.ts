@@ -1,5 +1,26 @@
 import mongoose, { Schema, Document, Types } from 'mongoose';
 
+/** What a free « annonce solidaire » is for. */
+export enum FreeAdCategory {
+    MISSING_PERSON = 'avis_de_recherche',
+    MEDICAL_FUNDRAISER = 'collecte_sante',
+    OTHER = 'autre_solidaire',
+}
+
+export const FREE_AD_CATEGORY_LABELS: Record<FreeAdCategory, string> = {
+    [FreeAdCategory.MISSING_PERSON]: 'Avis de recherche',
+    [FreeAdCategory.MEDICAL_FUNDRAISER]: 'Collecte pour un malade',
+    [FreeAdCategory.OTHER]: 'Autre cause solidaire',
+};
+
+export enum WatermarkStatus {
+    /** A video is being banded in settings-service. */
+    PENDING = 'pending',
+    READY = 'ready',
+    /** Gave up after several attempts; the admin refuses it or the member re-uploads. */
+    FAILED = 'failed',
+}
+
 export enum CampaignStatus {
     /** Created but not submitted for review. */
     DRAFT = 'draft',
@@ -117,6 +138,26 @@ export interface ICampaign extends Document {
      * One at a time. Enforced by a partial unique index below.
      */
     isTestCampaign?: boolean;
+
+    /**
+     * A free « annonce solidaire » (Rufus, 2026-12-19): avis de recherche, a
+     * collecte for a sick person. Never paid for, reviewed by an admin like any
+     * campaign (it waits in PENDING_REVIEW, the "reviewed without payment" status),
+     * offered to diffuseurs as unpaid volunteer work (rate 0 on every day), and
+     * its creative is the SBC-banded copy made by settings-service — `mediaFileId`
+     * IS that copy, so verification hashes what diffuseurs actually post.
+     */
+    isFreeAd?: boolean;
+    freeAdCategory?: FreeAdCategory;
+    watermark?: {
+        status: WatermarkStatus;
+        /** What the member uploaded, kept to retry or to redo after an edit. */
+        sourceFileId: string;
+        requestedAt: Date;
+        readyAt?: Date;
+        attempts: number;
+        error?: string;
+    };
 
     /**
      * Video shown on the test campaign's landing page, above « Je m'inscris ».
@@ -247,6 +288,19 @@ const CampaignSchema = new Schema<ICampaign>({
     suggestedCaption: { type: String, trim: true, maxlength: 700 },
 
     isTestCampaign: { type: Boolean },
+    isFreeAd: { type: Boolean, index: true, sparse: true },
+    freeAdCategory: { type: String, enum: Object.values(FreeAdCategory) },
+    watermark: {
+        type: new Schema({
+            status: { type: String, enum: Object.values(WatermarkStatus), required: true },
+            sourceFileId: { type: String, required: true },
+            requestedAt: { type: Date, required: true },
+            readyAt: { type: Date },
+            attempts: { type: Number, default: 1, min: 0 },
+            error: { type: String, maxlength: 500 },
+        }, { _id: false }),
+        default: undefined,
+    },
     landingVideoFileId: { type: String },
 
     landingPageSlug: { type: String, required: true, unique: true, index: true },

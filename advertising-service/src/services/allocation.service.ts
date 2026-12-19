@@ -10,7 +10,7 @@ import { getUserProfiles, IUserProfile } from './clients/user.service.client';
 import { newTrackingCode } from './campaign.service';
 import { getTestCampaign } from './test-campaign.service';
 import { openParticipation } from './day-window.service';
-import { notifyCampaignOffer } from './clients/notification.service.client';
+import { notifyCampaignOffer, notifyFreeAdOffer } from './clients/notification.service.client';
 import config from '../config';
 import { AppError } from '../utils/errors';
 import logger from '../utils/logger';
@@ -72,14 +72,20 @@ export const matchesTargeting = (user: IUserProfile, t: ITargeting): boolean => 
     return true;
 };
 
-/** Empty day slots, so the rate for each day is fixed when the offer is made. */
-const buildDays = (): IDayProof[] =>
-    Array.from({ length: config.campaign.durationDays }, (_, i) => ({
+/**
+ * Empty day slots, so the rate for each day is fixed when the offer is made.
+ *
+ * A free ad's days are all rated 0: earningsFromDays multiplies views by the
+ * rate stored on each day, so this is what keeps the payout engine from paying
+ * for volunteer work — not a special case in the payout path.
+ */
+const buildDays = (campaign: Pick<ICampaign, 'isFreeAd'>): IDayProof[] =>
+    Array.from({ length: campaign.isFreeAd ? config.freeAds.durationDays : config.campaign.durationDays }, (_, i) => ({
         day: i + 1,
         status: DayStatus.PENDING,
         viewCount: 0,
         deliveredCount: 0,
-        ratePerView: config.pricing.diffuseurRatePerDay[i] ?? 0,
+        ratePerView: campaign.isFreeAd ? 0 : (config.pricing.diffuseurRatePerDay[i] ?? 0),
         earnedAmount: 0,
     }));
 
@@ -178,7 +184,7 @@ export const remainingViewsToCover = async (
  * campaign and ignored it has had their turn, and should not keep jumping the
  * queue ahead of someone who has never been asked.
  */
-const alreadyHadPaidCampaign = async (userIds: Types.ObjectId[]): Promise<Set<string>> => {
+export const alreadyHadPaidCampaign = async (userIds: Types.ObjectId[]): Promise<Set<string>> => {
     if (!userIds.length) return new Set();
 
     const testCampaigns = await CampaignModel
@@ -189,19 +195,28 @@ const alreadyHadPaidCampaign = async (userIds: Types.ObjectId[]): Promise<Set<st
     const seen = await CampaignParticipationModel.distinct('diffuseurUserId', {
         diffuseurUserId: { $in: userIds },
         campaignId: { $nin: testCampaigns.map(c => c._id) },
+        // A free ad is volunteer work: having posted one is not having had paid work.
+        volunteer: { $ne: true },
     });
 
     return new Set(seen.map(String));
 };
 
-/** Diffuseurs already holding a campaign today, who are capped out. */
-const busyToday = async (): Promise<Set<string>> => {
+/**
+ * Diffuseurs already holding a campaign today, who are capped out.
+ *
+ * Paid and volunteer work are counted apart (Rufus/Sterling, 2026-12-19): a free
+ * ad never takes the day's paid slot, and a diffuseur gets at most one free ad a
+ * day on top of it.
+ */
+const busyToday = async (volunteer: boolean): Promise<Set<string>> => {
     const startOfDay = new Date();
     startOfDay.setHours(0, 0, 0, 0);
 
     const busy = await CampaignParticipationModel.find({
         status: { $in: [ParticipationStatus.OFFERED, ParticipationStatus.IN_PROGRESS] },
         offeredAt: { $gte: startOfDay },
+        volunteer: volunteer ? true : { $ne: true },
     }).select('diffuseurUserId').lean();
 
     return new Set(busy.map(p => String(p.diffuseurUserId)));
@@ -286,12 +301,15 @@ export const allocateCampaign = async (campaignId: Types.ObjectId): Promise<Allo
         return { offersCreated: 0, projectedViews: 0, remainingViews: remaining, capRelaxed: false };
     }
 
-    const busy = await busyToday();
+    const volunteer = Boolean(campaign.isFreeAd);
+    const busy = await busyToday(volunteer);
     let eligible = targeted.filter(c => !busy.has(String(c.userId)));
 
     // Rufus's exception: if everyone who matches already has a campaign today, an
     // advertiser would otherwise wait a full day for nothing. Relax the cap.
-    const capRelaxed = eligible.length === 0 && targeted.length > 0;
+    // Not for a free ad: nobody paid to wait less, and volunteers should not be
+    // handed a second unpaid post on the same day.
+    const capRelaxed = !volunteer && eligible.length === 0 && targeted.length > 0;
     if (capRelaxed) {
         log.info(`Campaign ${campaign._id}: all ${targeted.length} matches busy today, relaxing per-day cap`);
         eligible = targeted;
@@ -355,7 +373,8 @@ export const allocateCampaign = async (campaignId: Types.ObjectId): Promise<Allo
                 trackingCode: newTrackingCode(),
                 offeredAt: new Date(),
                 expectedViews: forecast,
-                days: buildDays(),
+                days: buildDays(campaign),
+                ...(volunteer ? { volunteer: true } : {}),
             });
             projected += forecast;
         }
@@ -394,12 +413,13 @@ export const allocateCampaign = async (campaignId: Types.ObjectId): Promise<Allo
     // server is unhappy, and an undelivered offer email is recoverable — the offer
     // is still visible in the app.
     void Promise.all(
-        offers.map(o =>
-            notifyCampaignOffer(
+        offers.map(o => (volunteer
+            ? notifyFreeAdOffer(String(o.diffuseurUserId), campaign.title, campaign.freeAdCategory)
+            : notifyCampaignOffer(
                 String(o.diffuseurUserId),
                 campaign.title,
                 expectedViews(eligible.find(c => String(c._id) === String(o.diffuseurProfileId))!),
-            ).catch(() => undefined),
+            )).catch(() => undefined),
         ),
     );
 

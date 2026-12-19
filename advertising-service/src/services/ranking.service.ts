@@ -111,6 +111,12 @@ export const recordForfeit = async (participation: ICampaignParticipation): Prom
         log.info(`Diffuseur ${profile.userId} did not finish the test campaign; no trust penalty, it will be re-offered`);
         return;
     }
+    // A free « annonce solidaire » is unpaid volunteer work: not finishing it is
+    // not the unreliability trust exists to price.
+    if (participation.volunteer) {
+        log.info(`Diffuseur ${profile.userId} did not finish a free ad; no trust penalty`);
+        return;
+    }
 
     profile.campaignsAbandoned += 1;
     profile.trustScore = clampTrust((profile.trustScore ?? TRUST_START) + TRUST_ON_FORFEIT);

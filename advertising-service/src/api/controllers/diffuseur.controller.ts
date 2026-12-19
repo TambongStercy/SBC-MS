@@ -385,7 +385,7 @@ export const listMyParticipations = async (req: AuthenticatedRequest, res: Respo
         // cannot tell what they are being asked to post, let alone decide.
         const campaigns = await CampaignModel
             .find({ _id: { $in: items.map(p => p.campaignId) } })
-            .select('title description mediaFileId mediaType suggestedCaption landingPageSlug isTestCampaign')
+            .select('title description mediaFileId mediaType suggestedCaption landingPageSlug isTestCampaign isFreeAd freeAdCategory')
             .lean();
         const campaignById = new Map(campaigns.map(c => [String(c._id), c]));
 
