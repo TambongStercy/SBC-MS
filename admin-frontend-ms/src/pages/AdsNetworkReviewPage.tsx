@@ -96,7 +96,7 @@ export default function AdsNetworkReviewPage() {
       <TodoPanel
         loading={pendingAll.isLoading || mediaAll.isLoading}
         items={[
-          { key: 'c', label: 'Campagnes payées à valider', hint: 'La plus ancienne en premier : l’annonceur attend.', count: pendingAll.data?.pagination.total ?? 0 },
+          { key: 'c', label: 'Campagnes à valider', hint: 'Payées ou solidaires (gratuites). La plus ancienne en premier : l’annonceur attend.', count: pendingAll.data?.pagination.total ?? 0 },
           { key: 'm', label: 'Nouveaux visuels à valider', hint: 'Le visuel actuel reste en ligne en attendant.', count: mediaAll.data?.length ?? 0 },
         ]}
       />
@@ -124,7 +124,7 @@ export default function AdsNetworkReviewPage() {
             <EmptyState
               icon={ShieldUserIcon}
               title={filters.isFiltered ? 'Aucune campagne à valider pour ces filtres' : 'Aucune campagne en attente'}
-              description="Les campagnes payées par les annonceurs apparaissent ici, la plus ancienne en premier."
+              description="Les campagnes payées et les annonces solidaires gratuites apparaissent ici, la plus ancienne en premier."
               action={filters.isFiltered ? <Button size="lg" onClick={filters.reset}>Effacer les filtres</Button> : undefined}
             />
           </Panel>

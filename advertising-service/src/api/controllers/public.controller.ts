@@ -1,5 +1,5 @@
 import { Request, Response } from 'express';
-import CampaignModel, { CampaignStatus, ICampaign } from '../../database/models/campaign.model';
+import CampaignModel, { CampaignStatus, ICampaign, FREE_AD_CATEGORY_LABELS } from '../../database/models/campaign.model';
 import CampaignParticipationModel from '../../database/models/campaign-participation.model';
 import { ClickAction } from '../../database/models/click-event.model';
 import { createHmac, timingSafeEqual } from 'crypto';
@@ -124,6 +124,9 @@ export const renderLandingPage = async (req: Request, res: Response) => {
             // pitch, so the signup button is the whole point rather than a
             // footer extra, and it shows even without a tracking code.
             isTestCampaign: Boolean(campaign.isTestCampaign),
+            freeAdLabel: campaign.isFreeAd && campaign.freeAdCategory
+                ? FREE_AD_CATEGORY_LABELS[campaign.freeAdCategory]
+                : null,
             landingVideoUrl: campaign.landingVideoFileId ? mediaUrl(campaign.landingVideoFileId) : null,
             hasSignup: Boolean(trackingCode) || Boolean(campaign.isTestCampaign),
             isPreview,
@@ -145,7 +148,11 @@ const ACTIONS: Record<string, { action: ClickAction; target: (c: ICampaign) => s
         // Network makes the lead self-identifying, the way the marketplace already
         // works.
         target: c => c.contactWhatsapp && `https://wa.me/${c.contactWhatsapp.replace(/\D/g, '')}/?text=${encodeURIComponent(
-            `Bonjour, je suis intéressé(e) par « ${c.title} », vu sur SBC Ads Network.`,
+            // A free ad is someone looking for a relative or raising money for a
+            // patient: « intéressé(e) » reads like a sales lead.
+            c.isFreeAd
+                ? `Bonjour, je vous contacte au sujet de « ${c.title} », vu sur SBC.`
+                : `Bonjour, je suis intéressé(e) par « ${c.title} », vu sur SBC Ads Network.`,
         )}`,
     },
     call: {

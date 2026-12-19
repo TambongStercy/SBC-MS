@@ -18,7 +18,9 @@ const PAID_STATUSES = [CampaignStatus.ACTIVE, CampaignStatus.COMPLETED, Campaign
  * to answer "how is the marketplace doing", and the test campaign is not the
  * marketplace. It has its own page.
  */
-const NOT_TEST = { isTestCampaign: { $ne: true } };
+// Free « annonces solidaires » are left out for the same reason: nobody buys or
+// sells them, so they say nothing about how the marketplace is doing.
+const NOT_TEST = { isTestCampaign: { $ne: true }, isFreeAd: { $ne: true } };
 
 /**
  * Test-campaign ids, for excluding their participations.
@@ -28,7 +30,7 @@ const NOT_TEST = { isTestCampaign: { $ne: true } };
  * paid out, and an inclusive list would silently drop it from the totals.
  */
 const testCampaignIds = async () =>
-    (await CampaignModel.find({ isTestCampaign: true }).select('_id').lean()).map(c => c._id);
+    (await CampaignModel.find({ $or: [{ isTestCampaign: true }, { isFreeAd: true }] }).select('_id').lean()).map(c => c._id);
 
 /**
  * Participations to count: never the test campaign's, and with a country, only

@@ -107,6 +107,13 @@ export interface ICampaignParticipation extends Document {
     trackingCode: string;
 
     /**
+     * A free « annonce solidaire » posted as unpaid volunteer work. Kept on the
+     * participation so the daily paid slot, newcomer priority and trust can tell
+     * it apart without looking the campaign up.
+     */
+    volunteer?: boolean;
+
+    /**
      * Views this diffuseur was forecast to bring, frozen when the offer was made.
      *
      * This is what the slot reserves against the campaign target, so the campaign
@@ -191,6 +198,7 @@ const CampaignParticipationSchema = new Schema<ICampaignParticipation>({
     },
 
     trackingCode: { type: String, required: true, unique: true, index: true },
+    volunteer: { type: Boolean },
 
     expectedViews: { type: Number, default: 0, min: 0 },
 

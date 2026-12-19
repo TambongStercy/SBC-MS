@@ -38,6 +38,7 @@ import {
 } from './withdrawal-lifecycle';
 import { openSupportCase } from './clients/support.service.client';
 import { CurrencyConverter } from '../config/crypto-pricing';
+import { cryptoAllowedFor, NO_CRYPTO_MESSAGE } from '../utils/crypto-allowed';
 import { askRisk, identityCheckMinXaf, riskEnforceTimeoutMs, riskEvent, riskFailOpen, riskMode } from './clients/risk.service.client';
 import { failureFromError, failureFromProviderResult } from '../utils/payment-failure';
 import { checkPayinNumber, numberCheckMode } from '../utils/payin-number';
@@ -3523,6 +3524,13 @@ class PaymentService {
                 status: paymentIntent.status
             });
             throw new Error(`Invalid payment amount: ${paymentIntent.amount}. Amount must be greater than 0.`);
+        }
+
+        // No crypto where the creating service cannot take it (SBC Invest parts): the page hides the
+        // choice, and a hand-made submit is refused before NOWPayments. The payment stays open.
+        if (!cryptoAllowedFor(paymentIntent) && (this.isCryptoCurrency(String(details.paymentCurrency || '')) || paymentIntent.metadata?.paymentMethod === 'crypto')) {
+            log.warn(`Submit refused for PaymentIntent ${sessionId}: crypto not accepted for ${paymentIntent.paymentType}.`);
+            throw new AppError(NO_CRYPTO_MESSAGE, 400);
         }
 
         // A payment opened from the app's « Crypto (USD) » tab goes to NOWPayments whatever the page

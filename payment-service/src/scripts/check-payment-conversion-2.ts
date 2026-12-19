@@ -119,6 +119,20 @@ const main = async () => {
     const cNoCur: any = await paymentService.submitPaymentDetails(c1.sessionId, {} as any).then(() => null, (e: any) => e);
     check('crypto payment submitted with no currency → the same 400', cNoCur?.statusCode === 400);
 
+    // --- no crypto for SBC Invest parts (2026-12-18) ---
+    // invest-service prices parts in XAF and could never turn a USD crypto payment into parts; the
+    // one crypto purchase on prod was also underpaid. Refused before NOWPayments, payment kept open.
+    const { cryptoAllowedFor } = await import('../utils/crypto-allowed');
+    check('crypto allowed for packs, not for SBC Invest parts', cryptoAllowedFor({ paymentType: 'SUBSCRIPTION', metadata: { originatingService: 'user-service' } }) && cryptoAllowedFor(undefined) && !cryptoAllowedFor({ metadata: { originatingService: 'invest-service' } }) && !cryptoAllowedFor({ paymentType: 'INVEST_PARTS' }));
+    const investBase = { userId: U, amount: 5000, currency: 'XAF', paymentType: 'INVEST_PARTS', metadata: { originatingService: 'invest-service', callbackPath: 'http://localhost:3014/api/invest/internal/payment-confirmation', investPurchaseId: 'p1' } };
+    const inv = await paymentService.createPaymentIntent(investBase as any, { reuseAndLimit: false });
+    const invCrypto: any = await paymentService.submitPaymentDetails(inv.sessionId, { paymentCurrency: 'USDTBSC' } as any).then(() => null, (e: any) => e);
+    const invAfter: any = await PI.findOne({ sessionId: inv.sessionId }).lean();
+    check('SBC Invest part paid in USDT → 400, no provider, payment still open', invCrypto?.statusCode === 400 && /Mobile Money/.test(invCrypto.message) && invAfter.status === PaymentStatus.PENDING_USER_INPUT && (!invAfter.gateway || invAfter.gateway === 'none') && !invAfter.gatewayPaymentId, `${invCrypto?.statusCode} ${invAfter.status} ${invAfter.gateway}`);
+    const inv2 = await paymentService.createPaymentIntent({ ...investBase, metadata: { ...investBase.metadata, investPurchaseId: 'p2', paymentMethod: 'crypto' } } as any, { reuseAndLimit: false });
+    const invTab: any = await paymentService.submitPaymentDetails(inv2.sessionId, { paymentCurrency: 'BTC' } as any).then(() => null, (e: any) => e);
+    check('SBC Invest part opened as a crypto payment → the same 400', invTab?.statusCode === 400 && /Mobile Money/.test(invTab.message));
+
     // --- alerts ---
     await PI.deleteMany({});
     const now = new Date();
@@ -194,6 +208,8 @@ const main = async () => {
     const cryptoPage: string = await (ejs as any).renderFile(view, { ...open, cryptoOnly: true });
     const normalPage: string = await (ejs as any).renderFile(view, { ...open, cryptoOnly: false });
     check('a crypto payment page offers only the cryptocurrency choice, selected', !/value="mobile_money"/.test(cryptoPage) && /value="cryptocurrency"\s+class="hidden" checked/.test(cryptoPage));
+    const noCryptoPage: string = await (ejs as any).renderFile(view, { ...open, cryptoBetaEnabled: false, cryptoOnly: false });
+    check('a payment page without crypto (SBC Invest) offers no cryptocurrency choice', /value="mobile_money" checked/.test(noCryptoPage) && !/value="cryptocurrency"/.test(noCryptoPage) && !noCryptoPage.includes('id="crypto-fields"'));
     check('a normal payment page still opens on Mobile Money', /value="mobile_money" checked/.test(normalPage) && /value="cryptocurrency"\s+class="hidden">/.test(normalPage));
     const archivedHtml: string = await (ejs as any).renderFile(view, { ...common, paymentStatus: 'EXPIRED', failureText: { reason: 'Ce paiement a expiré : il n’a pas été utilisé pendant plus de 7 jours.', nextStep: 'Relancez le paiement depuis l’application SBC.' } });
     const { supportRequestUrl } = await import('../utils/support-link');

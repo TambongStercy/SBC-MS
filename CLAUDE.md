@@ -1418,6 +1418,40 @@ are history: their egress lessons still apply, their bucket names do not.
 - **Full copy of the old Google buckets** on the server: `/home/sterling/gcs-mirror/`
   (~95 GB, verified file-for-file 2026-11-01). `upload-r2.sh` there pushed it to R2.
 
+### Ads Network: free « annonces solidaires » with the SBC band (2026-12-19, Rufus)
+
+Rufus: free ads for an avis de recherche or a collecte for a sick person; the system adds the
+band « Avec SBC, gagne de l'argent avec tes vues WhatsApp ». Decided with Sterling: diffuseurs
+post them as **unpaid volunteers**, and **every one goes through admin review**.
+- **Flow:** `POST /api/advertising/campaigns/free {category, title, mediaFileId, contactPhone, …}`
+  (any signed-in member, no pack) → `isFreeAd`, `amountPaid 0`, status `pending_review` → admin
+  approves → `approved` → activated at once → offers → verification → `completed` at
+  `FREE_AD_TARGET_VIEWS` (1000), after `FREE_AD_MAX_RUN_DAYS` (7), or `POST /campaigns/:id/end`
+  (person found). One open free ad per member. Pay, bank/wait and « Remplacer le visuel » refuse
+  free ads. `FREE_ADS_ENABLED=false` stops new ones. Service: `services/free-ad.service.ts`.
+- **Volunteers:** offers carry `volunteer: true`, every day rated 0 (`buildDays`), length
+  `FREE_AD_DURATION_DAYS` (1). They do not take the day's paid slot (`busyToday` counts paid and
+  volunteer apart), at most one free ad a day, no cap relaxing, no trust penalty, no « gains
+  annulés » mail, and they never count as "already had paid work" (newcomer priority).
+- **Band:** settings-service `services/watermark.service.ts`, internal `POST /settings/internal/watermark
+  {fileId}` → a NEW file `watermarked/<ts>_<name>.jpg|.mp4`; the upload is kept as
+  `watermark.sourceFileId`. The band is added BELOW the picture (posters put the phone number at
+  the bottom). An image is ready in the request; a video is made in the background (ffmpeg,
+  shares the 2-transcode limit) and nothing is stored under its id until done; status via
+  `GET /settings/internal/watermark/status`. advertising-service refreshes it when the ad is
+  looked at and every scheduler tick, re-asks a lost/stuck job, gives up after 3 attempts.
+  **Approval is refused until the band is `ready`.** `mediaFileId` is the banded copy, so
+  verification hashes what is actually posted. Logo: `settings-service/assets/sbc-logo.png`.
+- **settings-service `/internal/*` reads `Authorization: Bearer <SERVICE_SECRET>`.**
+  advertising-service's settings client sends `X-Service-Secret`, so its `deleteFile` has always
+  answered 401: the reviewed-video sweep never deleted anything (17,035 proof videos kept,
+  215k failed calls in the logs on 2026-12-19). The watermark calls send the Bearer header.
+  Fixing `deleteFile` would delete that backlog: Sterling's call.
+- Analytics leave free ads out, like the test campaign. Landing page: « Annonce solidaire »
+  tag, WhatsApp text « je vous contacte au sujet de… ».
+- Checks: advertising-service `src/scripts/check-free-ads.ts`, settings-service
+  `src/scripts/check-watermark.ts` (needs ffmpeg; pass a folder to keep the rendered files).
+
 ### Ads Network: a diffuseur can restart the test campaign (2026-12-17, Rufus)
 
 « Recommencer la campagne test à zéro » on the in-progress test card (SBC-WEB-UI) calls
@@ -2284,6 +2318,14 @@ admin's choice wins, and changing the .env does nothing.
   default 5 % of the parts) on the holding, then `soldParts + reservedParts ≤ totalParts` on the
   account. One waiting purchase per member and account (unique partial index). Balance refs
   `invest-purchase:<id>`, refunds `invest-refund:<id>`: exactly once each.
+- **No crypto for parts (SBC, 2026-12-18):** the payment page offered crypto, and invest-service
+  compares the paid intent (USD for NOWPayments) with the XAF price, so a crypto payment could never
+  become parts. The first one (prod, 2026-12-17) was also underpaid, 6.95 of 8.33 USDT: flagged
+  `AMOUNT_MISMATCH`, no part, no refund, no message; SBC granted the part by hand
+  (`purchase.manual_grant` in `invest_audit`). payment-service `utils/crypto-allowed.ts` now hides
+  crypto on the page and refuses a crypto submit (400) for intents whose
+  `metadata.originatingService` is `invest-service`. **The repository drops `paymentType` at
+  create**, so it is never stored: do not key rules on it.
 - **Late payments** (after expiry or cancel): turned into parts if the sale is still open and
   there is room, else refunded to the SBC balance. Jobs (leader lease in `invest_job_locks`):
   expiry 30 s (asks payment-service first), balance sweeper 1 min (unknown outcome: retry with the

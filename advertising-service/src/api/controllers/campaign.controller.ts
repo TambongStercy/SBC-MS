@@ -17,6 +17,14 @@ import { settlePaidCampaign } from '../../services/activation.service';
 import { reserveCredit, releaseCredit, availableCredit } from '../../services/credit.service';
 import { outstandingAmount, releaseBalance, reserveBalance } from '../../services/balance-payment.service';
 import { AuthenticatedRequest } from '../middleware/auth.middleware';
+import {
+    createFreeAd,
+    updateFreeAd,
+    resubmitFreeAd,
+    refreshWatermark,
+    endFreeAd,
+} from '../../services/free-ad.service';
+import { ICampaign, WatermarkStatus } from '../../database/models/campaign.model';
 import { estimateReach, describeReach } from '../../services/reach.service';
 import { AppError } from '../../utils/errors';
 import config from '../../config';
@@ -45,6 +53,15 @@ const ownedCampaign = async (req: AuthenticatedRequest) => {
     if (!campaign) throw new AppError('Campagne introuvable.', 404);
     return campaign;
 };
+
+/** Money routes have nothing to do on a free « annonce solidaire ». */
+const refuseFreeAd = (campaign: ICampaign, what: string) => {
+    if (campaign.isFreeAd) throw new AppError(`Une annonce solidaire est gratuite : ${what}.`, 400);
+};
+
+/** A video's band is made in the background; whoever looks at the ad brings its status up to date. */
+const withFreshWatermark = async (campaign: ICampaign) =>
+    campaign.watermark?.status === WatermarkStatus.PENDING ? refreshWatermark(campaign) : campaign;
 
 const fail = (res: Response, err: unknown, context: string) => {
     // A Mongoose ValidationError carries the real reason (e.g. a field over its
@@ -149,9 +166,10 @@ export const listMine = async (req: AuthenticatedRequest, res: Response) => {
             CampaignModel.countDocuments(filter),
         ]);
 
+        const fresh = await Promise.all(items.map(withFreshWatermark));
         return res.json({
             success: true,
-            data: items.map(c => ({ ...c.toObject(), progress: campaignProgress(c) })),
+            data: fresh.map(c => ({ ...c.toObject(), progress: campaignProgress(c) })),
             pagination: { page, limit, total, pages: Math.ceil(total / limit) },
         });
     } catch (err) {
@@ -161,7 +179,7 @@ export const listMine = async (req: AuthenticatedRequest, res: Response) => {
 
 export const getOne = async (req: AuthenticatedRequest, res: Response) => {
     try {
-        const campaign = await ownedCampaign(req);
+        const campaign = await withFreshWatermark(await ownedCampaign(req));
 
         return res.json({
             success: true,
@@ -179,7 +197,10 @@ export const getOne = async (req: AuthenticatedRequest, res: Response) => {
 /** Editing a draft or a rejected campaign. The service enforces which statuses allow it. */
 export const update = async (req: AuthenticatedRequest, res: Response) => {
     try {
-        const campaign = await updateCampaign(await ownedCampaign(req), req.body);
+        const owned = await ownedCampaign(req);
+        const campaign = owned.isFreeAd
+            ? await updateFreeAd(owned, req.body ?? {})
+            : await updateCampaign(owned, req.body);
         return res.json({
             success: true,
             data: { ...campaign.toObject(), progress: campaignProgress(campaign) },
@@ -195,7 +216,8 @@ export const update = async (req: AuthenticatedRequest, res: Response) => {
  */
 export const submit = async (req: AuthenticatedRequest, res: Response) => {
     try {
-        const campaign = await submitForReview(await ownedCampaign(req));
+        const owned = await ownedCampaign(req);
+        const campaign = owned.isFreeAd ? await resubmitFreeAd(owned) : await submitForReview(owned);
         log.info(`Campaign ${campaign._id} submitted for review`);
         return res.json({
             success: true,
@@ -230,6 +252,7 @@ const PAYABLE_STATUSES = [
 export const pay = async (req: AuthenticatedRequest, res: Response) => {
     try {
         const campaign = await ownedCampaign(req);
+        refuseFreeAd(campaign, 'il n\'y a rien à payer');
 
         // Paid once is paid. REJECTED is a payable status — that is how an
         // annonceur pays after fixing a refusal — but a campaign that was already
@@ -476,6 +499,7 @@ export const decideUnfilled = async (req: AuthenticatedRequest, res: Response) =
         }
 
         const campaign = await ownedCampaign(req);
+        refuseFreeAd(campaign, 'terminez-la avec « Terminer l\'annonce »');
         if (campaign.status !== CampaignStatus.ACTIVE) {
             throw new AppError('Seule une campagne active peut être clôturée.', 400);
         }
@@ -573,6 +597,7 @@ export const reach = async (req: AuthenticatedRequest, res: Response) => {
 export const requestMediaChange = async (req: AuthenticatedRequest, res: Response) => {
     try {
         const campaign = await ownedCampaign(req);
+        refuseFreeAd(campaign, 'pour changer de visuel, terminez-la et créez-en une nouvelle');
         const { mediaFileId, mediaType, mediaMimeType, mediaSha256 } = req.body ?? {};
         const updated = await submitMediaChange(campaign, { mediaFileId, mediaType, mediaMimeType, mediaSha256 });
         log.info(`Campaign ${updated._id}: new creative submitted for review by ${updated.advertiserUserId}`);
@@ -590,5 +615,44 @@ export const withdrawMediaChange = async (req: AuthenticatedRequest, res: Respon
         return res.json({ success: true });
     } catch (err) {
         return fail(res, err, 'withdrawMediaChange');
+    }
+};
+
+/**
+ * POST /campaigns/free — a free « annonce solidaire ». Goes straight to the
+ * review queue; `mediaFileId` is the member's upload, the campaign keeps the
+ * SBC-banded copy.
+ */
+export const createFree = async (req: AuthenticatedRequest, res: Response) => {
+    try {
+        const {
+            category, title, description, mediaFileId, suggestedCaption,
+            contactPhone, contactWhatsapp, targeting,
+        } = req.body ?? {};
+        const campaign = await createFreeAd(currentUserId(req), {
+            category, title, description, mediaFileId, suggestedCaption,
+            contactPhone, contactWhatsapp, targeting,
+        });
+        return res.status(201).json({
+            success: true,
+            data: {
+                ...campaign.toObject(),
+                landingPageUrl: `${config.publicBaseUrl.replace(/\/$/, '')}/a/${campaign.landingPageSlug}`,
+                progress: campaignProgress(campaign),
+                message: 'Votre annonce solidaire est en attente de validation par notre équipe.',
+            },
+        });
+    } catch (err) {
+        return fail(res, err, 'createFree');
+    }
+};
+
+/** POST /campaigns/:id/end — the member stops a live free ad (the person was found, the money raised). */
+export const endFree = async (req: AuthenticatedRequest, res: Response) => {
+    try {
+        const campaign = await endFreeAd(await ownedCampaign(req), 'member');
+        return res.json({ success: true, data: { status: campaign.status, uniqueViewsDelivered: campaign.uniqueViewsDelivered } });
+    } catch (err) {
+        return fail(res, err, 'endFree');
     }
 };

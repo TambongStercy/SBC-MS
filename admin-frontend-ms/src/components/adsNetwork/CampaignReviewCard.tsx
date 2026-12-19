@@ -8,6 +8,12 @@ import { getFileUrl } from '../../utils/fileUtils';
 import type { AdsCampaign } from '../../api/adsNetwork';
 import { CAMPAIGN_STATUS, targetingSummary } from './labels';
 
+const FREE_AD_LABELS: Record<NonNullable<AdsCampaign['freeAdCategory']>, string> = {
+  avis_de_recherche: 'Avis de recherche',
+  collecte_sante: 'Collecte pour un malade',
+  autre_solidaire: 'Cause solidaire',
+};
+
 function Fact({ label, children, wide }: { label: string; children: ReactNode; wide?: boolean }) {
   return (
     <div className={wide ? 'sm:col-span-2' : undefined}>
@@ -86,6 +92,11 @@ export function CampaignReviewCard({ c, onApprove, onReject }: { c: AdsCampaign;
             </div>
             <div className="flex flex-wrap gap-1.5 sm:justify-end">
               <StatusBadge status={c.status} map={CAMPAIGN_STATUS} />
+              {c.isFreeAd && (
+                <Badge tone="info">
+                  Gratuite · {c.freeAdCategory ? FREE_AD_LABELS[c.freeAdCategory] : 'solidaire'}
+                </Badge>
+              )}
               {c.isFirstCampaign ? (
                 <Badge tone="warning"><HugeiconsIcon icon={Alert02Icon} size={12} aria-hidden="true" />Première campagne</Badge>
               ) : (
@@ -96,9 +107,25 @@ export function CampaignReviewCard({ c, onApprove, onReject }: { c: AdsCampaign;
 
           {c.description && <p className="whitespace-pre-wrap text-sm text-fg-muted">{c.description}</p>}
 
+          {/* Rufus, 2026-12-19: free ads go out unpaid, with the SBC band. A collecte
+              is a classic scam and SBC's name would be on it: check it is real. */}
+          {c.isFreeAd && (
+            <Notice tone="info">
+              Annonce solidaire gratuite : les diffuseurs la publient bénévolement, et le bandeau SBC est
+              ajouté sous le visuel (déjà visible ci-contre). Pour une collecte, assurez-vous qu’elle est
+              réelle avant de valider : le nom de SBC sera dessus.
+            </Notice>
+          )}
+          {c.isFreeAd && c.watermark?.status === 'pending' && (
+            <Notice tone="warning">Le bandeau SBC est en cours d’ajout sur la vidéo : la validation sera possible dans une à deux minutes.</Notice>
+          )}
+          {c.isFreeAd && c.watermark?.status === 'failed' && (
+            <Notice tone="danger">Le bandeau SBC n’a pas pu être ajouté à ce fichier. Refusez en demandant une autre image ou vidéo.</Notice>
+          )}
+
           <dl className="grid grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-2">
-            <Fact label="Budget"><Money value={c.amountPaid} /></Fact>
-            <Fact label="Vues uniques achetées">{formatNumber(c.targetUniqueViews)}</Fact>
+            <Fact label="Budget">{c.isFreeAd ? 'Gratuit' : <Money value={c.amountPaid} />}</Fact>
+            <Fact label={c.isFreeAd ? 'Vues visées' : 'Vues uniques achetées'}>{formatNumber(c.targetUniqueViews)}</Fact>
             <Fact label="Ciblage" wide>{targetingSummary(c)}</Fact>
             <Fact label="Audience disponible" wide><Reach c={c} /></Fact>
             <Fact label="Contact affiché aux prospects" wide>
@@ -117,7 +144,8 @@ export function CampaignReviewCard({ c, onApprove, onReject }: { c: AdsCampaign;
           <Can module="ads" write>
             <div className="grid grid-cols-1 gap-2 border-t border-line pt-4 sm:flex sm:justify-end">
               <Button variant="danger-ghost" size="lg" className="sm:h-9" onClick={onReject}>Refuser avec un motif</Button>
-              <Button variant="primary" size="lg" className="sm:h-9" onClick={onApprove}>
+              <Button variant="primary" size="lg" className="sm:h-9" onClick={onApprove}
+                disabled={c.isFreeAd && c.watermark?.status !== 'ready'}>
                 <HugeiconsIcon icon={CheckmarkCircle02Icon} size={16} aria-hidden="true" />
                 Approuver
               </Button>

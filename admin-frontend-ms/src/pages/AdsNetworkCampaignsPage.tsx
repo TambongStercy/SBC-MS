@@ -47,7 +47,7 @@ export default function AdsNetworkCampaignsPage() {
       ),
     },
     { key: 'status', header: 'Statut', cell: c => <StatusBadge status={c.status} map={CAMPAIGN_STATUS} /> },
-    { key: 'budget', header: 'Budget', numeric: true, cell: c => <Money value={c.amountPaid} /> },
+    { key: 'budget', header: 'Budget', numeric: true, cell: c => (c.isFreeAd ? <span className="text-sm text-info">Gratuite</span> : <Money value={c.amountPaid} />) },
     {
       key: 'progress', header: 'Vues livrées', className: 'w-56', cell: c => (
         <div className="w-full min-w-32 space-y-1 text-right md:text-left">

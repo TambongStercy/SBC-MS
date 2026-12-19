@@ -1,3 +1,4 @@
+import { sweepFreeAdWatermarks, sweepExpiredFreeAds } from './free-ad.service';
 import { Types } from 'mongoose';
 import CampaignModel, { CampaignStatus, ICampaign } from '../database/models/campaign.model';
 import { allocateCampaign, expireStaleOffers, remainingViewsToCover } from './allocation.service';
@@ -127,6 +128,7 @@ export const remindDueDays = async (): Promise<number> => {
             campaign?.title ?? 'votre campagne',
             pending.day,
             summary.hoursRemaining ?? 0,
+            Boolean(p.volunteer),
         );
         pending.dayReminderSentAt = now;
         sent++;
@@ -141,7 +143,7 @@ export const remindDueDays = async (): Promise<number> => {
 export const sweepForfeits = async (): Promise<number> => {
     const before = await CampaignParticipationModel.find({
         status: ParticipationStatus.IN_PROGRESS,
-    }).select('_id campaignId diffuseurUserId').lean();
+    }).select('_id campaignId diffuseurUserId volunteer').lean();
 
     const count = await forfeitExpired();
     if (!count) return 0;
@@ -149,11 +151,17 @@ export const sweepForfeits = async (): Promise<number> => {
     const forfeited = await CampaignParticipationModel.find({
         _id: { $in: before.map(p => p._id) },
         status: ParticipationStatus.FORFEITED,
-    }).select('campaignId diffuseurUserId').lean();
+    }).select('campaignId diffuseurUserId volunteer').lean();
 
     const affectedCampaigns = new Set<string>();
     for (const p of forfeited) {
         const campaign = await CampaignModel.findById(p.campaignId).select('title isTestCampaign').lean();
+        // A volunteer who did not post a free ad lost nothing; « vos gains ont été
+        // annulés » would be false. The offer simply moves on to someone else.
+        if (p.volunteer) {
+            affectedCampaigns.add(String(p.campaignId));
+            continue;
+        }
         if (campaign?.isTestCampaign) {
             await notifyTestCampaignForfeited(String(p.diffuseurUserId));
         } else {
@@ -398,6 +406,10 @@ export const runScheduledJobs = async (): Promise<void> => {
         // thing in storage until this.
         ['sweepReviewedVideos', sweepReviewedVideos],
         ['sweepCompletedCampaigns', sweepCompletedCampaigns],
+        // Free « annonces solidaires »: video bands made in the background, and
+        // the ones that ran their maximum days.
+        ['sweepFreeAdWatermarks', sweepFreeAdWatermarks],
+        ['sweepExpiredFreeAds', sweepExpiredFreeAds],
         // Returns credit held by campaigns whose payment page was abandoned. No
         // callback ever arrives for those, so a timeout is the only signal.
         ['sweepStaleCreditReservations', sweepStaleCreditReservations],
