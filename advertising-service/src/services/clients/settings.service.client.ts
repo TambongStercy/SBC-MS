@@ -1,6 +1,7 @@
 import axios from 'axios';
 import config from '../../config';
 import logger from '../../utils/logger';
+import { AppError } from '../../utils/errors';
 
 const log = logger.getLogger('SettingsServiceClient');
 
@@ -46,5 +47,48 @@ export const deleteFile = async (fileId: string): Promise<boolean> => {
     } catch (err) {
         log.warn(`Could not delete file ${fileId} via settings-service: ${(err as Error).message}`);
         return false;
+    }
+};
+
+// settings-service's /internal routes take the secret as a Bearer token; the
+// X-Service-Secret header set on this client is not what they read.
+const internalAuth = { Authorization: `Bearer ${config.services.serviceSecret}`, 'X-Service-Name': 'advertising-service' };
+
+export type WatermarkStart = { fileId: string; mimeType: string; mediaType: 'image' | 'video'; ready: boolean };
+
+/**
+ * Asks settings-service for the SBC-banded copy of an uploaded creative. Throws:
+ * a free ad must never be created around an un-banded creative. A 4xx carries
+ * settings-service's own message (file missing, too big, not an image/video).
+ */
+export const requestWatermark = async (sourceFileId: string): Promise<WatermarkStart> => {
+    try {
+        const { data } = await client.post('/settings/internal/watermark', { fileId: sourceFileId }, {
+            headers: internalAuth,
+            // An image is banded inside the request (about a second); a video only starts.
+            timeout: 60000,
+        });
+        return data.data as WatermarkStart;
+    } catch (err: any) {
+        const status = err?.response?.status;
+        const message = err?.response?.data?.message;
+        if (status && status < 500 && message) throw new AppError(message, 400);
+        log.error(`Watermark request for ${sourceFileId} failed: ${err?.message}`);
+        throw new AppError('Le filigrane SBC n\'a pas pu être appliqué. Réessayez dans un instant.', 503);
+    }
+};
+
+/** running | ready | failed | unknown (job lost: ask again). Null when settings-service cannot answer. */
+export const getWatermarkStatus = async (fileId: string): Promise<{ state: string; error?: string } | null> => {
+    try {
+        const { data } = await client.get('/settings/internal/watermark/status', {
+            params: { fileId },
+            headers: internalAuth,
+            timeout: 10000,
+        });
+        return data.data;
+    } catch (err) {
+        log.warn(`Watermark status for ${fileId} unavailable: ${(err as Error).message}`);
+        return null;
     }
 };

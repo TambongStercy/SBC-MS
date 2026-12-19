@@ -18,6 +18,8 @@ import {
     internalGetSignedUrls,
     internalDeleteFilePrivate,
     internalDeleteFile,
+    internalWatermark,
+    internalWatermarkStatus,
     getFormations,
     addFormation,
     updateFormation,
@@ -97,6 +99,10 @@ internalRouter.post('/signed-urls', internalGetSignedUrls);
 // DELETE /settings/internal/file-private - Delete file from private bucket
 internalRouter.delete('/file-private', internalDeleteFilePrivate);
 internalRouter.delete('/file', internalDeleteFile);
+
+// Free Ads Network creatives: the SBC band, burned in (image now, video in the background)
+internalRouter.post('/watermark', internalWatermark);
+internalRouter.get('/watermark/status', internalWatermarkStatus);
 
 // GET /settings/internal/winner-vip-link - the Pack Winner VIP WhatsApp group link
 internalRouter.get('/winner-vip-link', getWinnerVipLink);

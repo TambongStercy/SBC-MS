@@ -17,6 +17,8 @@ import {
     resume,
     requestMediaChange,
     withdrawMediaChange,
+    createFree,
+    endFree,
 } from '../controllers/campaign.controller';
 
 const router = Router();
@@ -30,6 +32,7 @@ router.post('/reach', reach);
 // Before /:id so 'leaderboard' is not read as a campaign id.
 router.get('/leaderboard', getLeaderboard);
 router.post('/', create);
+router.post('/free', createFree);
 router.get('/', listMine);
 router.get('/:id', getOne);
 router.patch('/:id', update);
@@ -38,6 +41,7 @@ router.post('/:id/pay', pay);
 router.post('/:id/cancel', cancel);
 router.post('/:id/pause', pause);
 router.post('/:id/resume', resume);
+router.post('/:id/end', endFree);
 router.get('/:id/performance', getPerformance);
 router.post('/:id/decide', decideUnfilled);
 router.post('/:id/media-change', requestMediaChange);

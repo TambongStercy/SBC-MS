@@ -99,6 +99,21 @@ interface IConfig {
         /** Minimum payout from the advertising balance, in XAF. */
         minWithdrawalAmount: number;
     };
+    /**
+     * Free « annonces solidaires » (avis de recherche, collectes…), Rufus 2026-12-19.
+     * Nobody pays and nobody is paid: diffuseurs volunteer, and the creative carries
+     * the SBC band burned in by settings-service.
+     */
+    freeAds: {
+        /** FREE_ADS_ENABLED=false refuses new free ads; running ones finish. */
+        enabled: boolean;
+        /** Unique views a free ad is offered for before it completes. */
+        targetViews: number;
+        /** Days a volunteer posts it (rate 0 on every day). */
+        durationDays: number;
+        /** A free ad still short of its target ends after this many days live. */
+        maxRunDays: number;
+    };
     campaign: {
         /** Days a diffuseur must post to complete a campaign. */
         durationDays: number;
@@ -201,6 +216,12 @@ const config: IConfig = {
         diffuseurRatePerDay: (process.env.DIFFUSEUR_RATES || '1,0.5,0.25').split(',').map(parseFloat),
         minCampaignAmount: parseInt(process.env.MIN_CAMPAIGN_AMOUNT || '6000', 10),
         minWithdrawalAmount: parseInt(process.env.MIN_WITHDRAWAL_AMOUNT || '2000', 10),
+    },
+    freeAds: {
+        enabled: process.env.FREE_ADS_ENABLED !== 'false',
+        targetViews: Math.max(1, parseInt(process.env.FREE_AD_TARGET_VIEWS || '1000', 10)),
+        durationDays: Math.max(1, parseInt(process.env.FREE_AD_DURATION_DAYS || '1', 10)),
+        maxRunDays: Math.max(1, parseInt(process.env.FREE_AD_MAX_RUN_DAYS || '7', 10)),
     },
     campaign: {
         durationDays: parseInt(process.env.CAMPAIGN_DURATION_DAYS || '3', 10),

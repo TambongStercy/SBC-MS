@@ -936,3 +936,37 @@ export const updateEventCommissions = async (req: Request, res: Response, next: 
         next(error instanceof AppError ? error : new AppError('Failed to update event commissions', 500));
     }
 };
+
+// --- Watermark (free Ads Network creatives) ---
+import { startWatermark, watermarkStatus, WatermarkSourceError } from '../../services/watermark.service';
+
+/**
+ * POST /settings/internal/watermark { fileId } — the SBC-banded copy of a stored
+ * image or video, under a new id. An image answers ready; a video is made in the
+ * background (poll GET /internal/watermark/status?fileId=).
+ */
+export const internalWatermark = async (req: Request, res: Response, next: NextFunction) => {
+    const fileId = typeof req.body?.fileId === 'string' ? req.body.fileId.trim() : '';
+    if (!fileId) return next(new BadRequestError('fileId est requis.'));
+    try {
+        const data = await startWatermark(fileId);
+        res.status(200).json({ success: true, data });
+    } catch (error) {
+        if (error instanceof WatermarkSourceError) {
+            return res.status(error.status).json({ success: false, message: error.message });
+        }
+        log.error(`Watermarking ${fileId} failed:`, error);
+        next(new AppError('Le filigrane n\'a pas pu être appliqué.', 500));
+    }
+};
+
+/** GET /settings/internal/watermark/status?fileId= — running | ready | failed | unknown. */
+export const internalWatermarkStatus = async (req: Request, res: Response, next: NextFunction) => {
+    const fileId = typeof req.query.fileId === 'string' ? req.query.fileId : '';
+    if (!fileId) return next(new BadRequestError('fileId est requis.'));
+    try {
+        res.status(200).json({ success: true, data: await watermarkStatus(fileId) });
+    } catch (error) {
+        next(error instanceof AppError ? error : new AppError('Statut du filigrane indisponible.', 500));
+    }
+};

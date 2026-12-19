@@ -51,6 +51,11 @@ export interface AdsCampaign {
     amountPaid: number;
     pricePerUniqueView: number;
     targetUniqueViews: number;
+    /** Free « annonce solidaire » (avis de recherche, collecte): nothing paid, volunteers post it. */
+    isFreeAd?: boolean;
+    freeAdCategory?: 'avis_de_recherche' | 'collecte_sante' | 'autre_solidaire';
+    /** The SBC band on a free ad's creative. Approval waits for `ready`. */
+    watermark?: { status: 'pending' | 'ready' | 'failed'; error?: string };
     uniqueViewsDelivered: number;
     repeatViewsDelivered: number;
     clicksTotal: number;

@@ -44,7 +44,7 @@ const MAX_CONCURRENT_TRANSCODES = Number(process.env.UPLOAD_MAX_TRANSCODES || 2)
 let running = 0;
 const waiting: Array<() => void> = [];
 
-const acquire = (): Promise<void> => {
+export const acquireTranscodeSlot = (): Promise<void> => {
     if (running < MAX_CONCURRENT_TRANSCODES) {
         running++;
         return Promise.resolve();
@@ -52,7 +52,7 @@ const acquire = (): Promise<void> => {
     return new Promise(resolve => waiting.push(() => { running++; resolve(); }));
 };
 
-const release = () => {
+export const releaseTranscodeSlot = () => {
     running--;
     waiting.shift()?.();
 };
@@ -101,7 +101,7 @@ const compressImage = async (buffer: Buffer, mimeType: string): Promise<Compress
     }
 };
 
-const runFfmpeg = (args: string[]): Promise<void> =>
+export const runFfmpeg = (args: string[]): Promise<void> =>
     new Promise((resolve, reject) => {
         const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'pipe'] });
         let stderr = '';
@@ -132,7 +132,7 @@ const runFfmpeg = (args: string[]): Promise<void> =>
  * so playback can begin before the whole file has arrived.
  */
 const compressVideo = async (buffer: Buffer, mimeType: string): Promise<CompressionResult> => {
-    await acquire();
+    await acquireTranscodeSlot();
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sbc-video-'));
     const input = path.join(dir, 'in');
     const output = path.join(dir, 'out.mp4');
@@ -160,7 +160,7 @@ const compressVideo = async (buffer: Buffer, mimeType: string): Promise<Compress
         log.warn(`Video compression failed, storing the original: ${(err as Error).message}`);
         return keep(buffer, mimeType);
     } finally {
-        release();
+        releaseTranscodeSlot();
         await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
     }
 };

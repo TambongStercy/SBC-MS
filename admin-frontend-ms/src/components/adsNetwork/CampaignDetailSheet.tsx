@@ -68,7 +68,7 @@ export function CampaignDetailSheet({ campaign, onOpenChange }: { campaign: AdsC
                 )}
               </div>
               <DetailList items={[
-                ['Budget', <Money value={c.amountPaid} />],
+                ['Budget', c.isFreeAd ? 'Gratuite (annonce solidaire)' : <Money value={c.amountPaid} />],
                 ['Vues uniques (facturées)', `${formatNumber(c.progress.uniqueViewsDelivered)} / ${formatNumber(c.progress.targetUniqueViews)} (${c.progress.percentComplete} %)`],
                 ['Vues répétées (offertes)', formatNumber(c.progress.repeatViewsDelivered)],
                 ['Clics', formatNumber(c.progress.clicksTotal ?? c.clicksTotal)],

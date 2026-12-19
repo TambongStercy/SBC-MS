@@ -161,14 +161,23 @@ export const notifyDayOpened = (userId: string, campaignTitle: string, day: numb
         },
     );
 
-export const notifyDayDue = (userId: string, campaignTitle: string, day: number, graceRemaining: number) =>
+export const notifyDayDue = (
+    userId: string,
+    campaignTitle: string,
+    day: number,
+    graceRemaining: number,
+    /** A free « annonce solidaire »: there are no gains to lose. */
+    volunteer = false,
+) =>
     email(
         userId,
         `📅 Jour ${day} à publier`,
         `Il est temps de publier le jour ${day} de « ${campaignTitle} ».\n\n`
-        + (graceRemaining > 0
-            ? `Il vous reste ${graceRemaining} jour(s) de report. Au-delà, vos gains sur cette campagne seront annulés.`
-            : `Attention : vous n'avez plus de jour de report. Publiez aujourd'hui, sinon vos gains sur cette campagne seront annulés.`),
+        + (volunteer
+            ? 'Cette annonce solidaire compte sur vous : publiez-la dès que possible.'
+            : graceRemaining > 0
+                ? `Il vous reste ${graceRemaining} jour(s) de report. Au-delà, vos gains sur cette campagne seront annulés.`
+                : `Attention : vous n'avez plus de jour de report. Publiez aujourd'hui, sinon vos gains sur cette campagne seront annulés.`),
         { campaignTitle, day, graceRemaining, ctaLabel: `Publier le jour ${day}`, ctaUrl: `${config.appBaseUrl.replace(/\/$/, '')}/ads-network/diffuseur` },
     );
 
@@ -309,7 +318,7 @@ export const notifyManualVerificationApproved = (userId: string, day: number, vi
     email(
         userId,
         `✅ Jour ${day} validé`,
-        `Votre preuve du jour ${day} a été validée : ${views} vues, ${earned} FCFA.`,
+        `Votre preuve du jour ${day} a été validée : ${views} vues${earned > 0 ? `, ${earned} FCFA` : ''}.`,
         { day, views, earned, ctaLabel: 'Voir ma campagne', ctaUrl: `${config.appBaseUrl.replace(/\/$/, '')}/ads-network/diffuseur` },
     );
 
@@ -350,4 +359,39 @@ export const notifyCreativeUpdated = (userId: string, campaignTitle: string) =>
         `Le visuel de la campagne « ${campaignTitle} » a changé. `
         + `Pour vos prochains jours, téléchargez et publiez le nouveau visuel depuis l'application.`,
         { campaignTitle, ctaLabel: 'Voir le nouveau visuel', ctaUrl: `${config.appBaseUrl.replace(/\/$/, '')}/ads-network/diffuseur` },
+    );
+
+// --- Free « annonces solidaires » ---
+
+const FREE_AD_KIND: Record<string, string> = {
+    avis_de_recherche: 'un avis de recherche',
+    collecte_sante: 'une collecte pour un malade',
+    autre_solidaire: 'une cause solidaire',
+};
+
+/**
+ * A diffuseur is asked to post a free ad. It pays nothing, so the message says
+ * so up front: an offer read as paid work and then found to be unpaid would cost
+ * more goodwill than it raises.
+ */
+export const notifyFreeAdOffer = (userId: string, campaignTitle: string, category?: string) =>
+    email(
+        userId,
+        '🤝 Annonce solidaire à partager',
+        `Une annonce solidaire vous est proposée : « ${campaignTitle} »`
+        + `${category && FREE_AD_KIND[category] ? ` (${FREE_AD_KIND[category]})` : ''}.\n\n`
+        + `Elle n'est pas rémunérée : vous la publiez en statut pour aider. Elle ne prend pas la place `
+        + `de vos campagnes payées, et vous pouvez la refuser.\n\n`
+        + `Ouvrez votre espace diffuseur pour l'accepter.`,
+        { campaignTitle, ctaLabel: 'Voir l\'annonce', ctaUrl: `${config.appBaseUrl.replace(/\/$/, '')}/ads-network/diffuseur` },
+    );
+
+/** A free ad ran its maximum days without reaching its view goal. */
+export const notifyFreeAdEnded = (userId: string, campaignTitle: string, uniqueViews: number) =>
+    email(
+        userId,
+        '🤝 Votre annonce solidaire est terminée',
+        `Votre annonce « ${campaignTitle} » a fini sa diffusion : ${uniqueViews} vues vérifiées.\n\n`
+        + `Si vous avez encore besoin d'aide, vous pouvez créer une nouvelle annonce solidaire.`,
+        { campaignTitle, uniqueViews, ctaLabel: 'Voir mon annonce', ctaUrl: `${config.appBaseUrl.replace(/\/$/, '')}/ads-network/annonceur` },
     );

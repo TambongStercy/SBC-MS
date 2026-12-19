@@ -4,6 +4,8 @@ import CampaignModel, { CampaignStatus } from '../../database/models/campaign.mo
 import CampaignParticipationModel, { ParticipationStatus } from '../../database/models/campaign-participation.model';
 import { campaignClickBreakdown, getLeaderboard as leaderboard } from '../../services/ranking.service';
 import { activateApprovedCampaign as activatePaidCampaign } from '../../services/activation.service';
+import { assertWatermarkReady, refreshWatermark } from '../../services/free-ad.service';
+import { WatermarkStatus } from '../../database/models/campaign.model';
 import {
     approveCampaign,
     rejectCampaign,
@@ -128,6 +130,9 @@ export const listForReview = async (req: AuthenticatedRequest, res: Response) =>
                 .skip((page - 1) * limit).limit(limit),
             CampaignModel.countDocuments(filter),
         ]);
+
+        // A free ad's video band is made in the background: show where it stands now.
+        await Promise.all(items.map(c => (c.watermark?.status === WatermarkStatus.PENDING ? refreshWatermark(c) : c)));
 
         const advertiserIds = [...new Set(items.map(c => String(c.advertiserUserId)))];
         // Neither lookup is worth failing a review queue over — the creative and the
@@ -431,14 +436,19 @@ export const approve = async (req: AuthenticatedRequest, res: Response) => {
         const campaign = await CampaignModel.findById(req.params.id);
         if (!campaign) throw new AppError('Campagne introuvable.', 404);
 
+        // A free ad goes out only with the SBC band on its creative.
+        await assertWatermarkReady(campaign);
+
         const approved = await approveCampaign(campaign, adminUserId(req));
         log.info(`Campaign ${approved._id} approved by ${approved.reviewedBy}`);
 
         // Pay-first: the campaign is already paid for, so validating it IS what
         // starts it — « quand je valide ça se met en marche » (Rufus). A legacy
-        // APPROVED-but-unpaid campaign still waits for its payment instead.
+        // APPROVED-but-unpaid campaign still waits for its payment instead. A free
+        // ad has nothing to pay, so validating it starts it too.
         let status: string = approved.status;
-        if (approved.status === CampaignStatus.PAID) {
+        if (approved.status === CampaignStatus.PAID
+            || (approved.isFreeAd && approved.status === CampaignStatus.APPROVED)) {
             const result = await activatePaidCampaign(approved._id);
             status = result.status;
         }
